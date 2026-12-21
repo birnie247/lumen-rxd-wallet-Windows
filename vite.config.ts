@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -16,11 +17,14 @@ export default defineConfig({
       assert: "assert",
       stream: "readable-stream",
       events: "events",
-      util: new URL("./node_modules/util/util.js", import.meta.url).pathname,
+      // fileURLToPath, not URL.pathname: the pathname keeps "%20" for spaces
+      // and a leading "/" before a Windows drive letter, so the build failed in
+      // any folder whose path has a space.
+      util: fileURLToPath(new URL("./node_modules/util/util.js", import.meta.url)),
       // `buffer`'s npm package shares the builtin's name, so esbuild's dev
       // pre-bundle still treats it as a Node builtin and externalizes it. Point
       // the alias at the real file so dev (esbuild) and prod (rollup) agree.
-      buffer: new URL("./node_modules/buffer/index.js", import.meta.url).pathname,
+      buffer: fileURLToPath(new URL("./node_modules/buffer/index.js", import.meta.url)),
     },
   },
   server: {
