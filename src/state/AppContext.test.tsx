@@ -1,0 +1,138 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { TEST_MNEMONIC } from "../test/fixtures";
+
+const services = vi.hoisted(() => [] as any[]);
+
+vi.mock("../lib/store", () => {
+  const data = new Map<string, unknown>([["vault", { v: 1 }]]);
+  return {
+    VAULT_KEY: "vault",
+    SETTINGS_KEY: "settings",
+    loadVault: async () => data.get("vault") ?? null,
+    loadSettings: async () => ({
+      network: "mainnet",
+      customEndpoint: "",
+      receiveIndex: 0,
+      autoLockMinutes: 15,
+      ...(data.get("settings") as object),
+    }),
+    loadKey: async (k: string) => data.get(k),
+    saveKey: async (k: string, v: unknown) => void data.set(k, v),
+    removeKey: async (k: string) => void data.delete(k),
+  };
+});
+
+vi.mock("../lib/crypto", () => ({
+  decryptPayload: async () => ({ mnemonic: TEST_MNEMONIC, coinType: 512 }),
+  encryptPayload: async () => ({ v: 1 }),
+}));
+
+/** A WalletService whose scans finish only when the test says so. */
+vi.mock("../lib/walletService", () => ({
+  WalletService: class {
+    scans: { resolve: (v: unknown) => void }[] = [];
+    probeForUsedAddresses = vi.fn(async () => null);
+    subscribe = vi.fn(async () => undefined);
+    dispose = vi.fn();
+    constructor() {
+      services.push(this);
+    }
+    onConnection() {}
+    async connect() {}
+    scan() {
+      return new Promise((resolve) => this.scans.push({ resolve }));
+    }
+    maxSendable() {
+      return 0n;
+    }
+    get currentAddress() {
+      return { address: "1x", path: "m", index: 0 };
+    }
+    get addresses() {
+      return [];
+    }
+  },
+}));
+
+import { AppProvider, useApp } from "./AppContext";
+
+afterEach(() => {
+  cleanup();
+  services.length = 0;
+});
+
+const result = (n: bigint) => ({
+  confirmed: n,
+  unconfirmed: 0n,
+  utxos: [],
+  history: [],
+  tokens: [],
+  perAddress: {},
+});
+
+async function mount() {
+  const api: { current: ReturnType<typeof useApp> | null } = { current: null };
+  function Probe() {
+    api.current = useApp();
+    return null;
+  }
+  render(
+    <AppProvider>
+      <Probe />
+    </AppProvider>,
+  );
+  await waitFor(() => expect(api.current?.phase).toBe("unlock"));
+  return api as { current: ReturnType<typeof useApp> };
+}
+
+describe("locking during work", () => {
+  it("a scan that finishes after lock leaves nothing behind, and the unlock stops there", async () => {
+    const api = await mount();
+    let unlocking!: Promise<void>;
+    act(() => {
+      unlocking = api.current.unlock("pw");
+    });
+    await waitFor(() => expect(services[0]?.scans.length).toBe(1));
+
+    act(() => api.current.lock());
+    await act(async () => {
+      services[0].scans[0].resolve(result(5n));
+      await unlocking;
+    });
+
+    expect(api.current.phase).toBe("unlock");
+    expect(api.current.scan).toBeNull();
+    expect(services[0].probeForUsedAddresses).not.toHaveBeenCalled();
+    expect(services[0].subscribe).not.toHaveBeenCalled();
+  });
+
+  it("a scan from before a server switch cannot overwrite the new server's scan", async () => {
+    const api = await mount();
+    await act(async () => {
+      const unlocking = api.current.unlock("pw");
+      await waitFor(() => expect(services[0]?.scans.length).toBe(1));
+      services[0].scans[0].resolve(result(1n));
+      await unlocking;
+    });
+    // A refresh starts on the first server...
+    let refreshing!: Promise<void>;
+    act(() => {
+      refreshing = api.current.refresh();
+    });
+    await waitFor(() => expect(services[0].scans.length).toBe(2));
+    // ...the user switches server, and the new server's scan lands first.
+    let switching!: Promise<void>;
+    act(() => {
+      switching = api.current.updateSettings({ customEndpoint: "wss://other.example:50022" });
+    });
+    await waitFor(() => expect(services[1]?.scans.length).toBe(1));
+    await act(async () => {
+      services[1].scans[0].resolve(result(2n));
+      services[0].scans[1].resolve(result(9n));
+      await Promise.all([refreshing, switching]);
+    });
+    expect(api.current.scan?.confirmed).toBe(2n);
+  });
+});

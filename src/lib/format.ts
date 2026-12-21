@@ -11,6 +11,14 @@ export function fmtRxd(photons: bigint, maxFrac = 8): string {
   return grouped + frac;
 }
 
+/**
+ * A token amount in whole base units, grouped: "21,000,000". An FT's amount is
+ * its output value, one unit per photon, so it is never divided by 10^8.
+ */
+export function fmtUnits(units: bigint): string {
+  return units.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
 export function fmtSignedRxd(photons: bigint): string {
   return (photons < 0n ? "-" : "+") + fmtRxd(photons < 0n ? -photons : photons);
 }

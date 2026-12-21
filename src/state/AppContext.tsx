@@ -32,6 +32,7 @@ import {
   type PaymentPlan,
   type ScanResult,
   type TokenHolding,
+  type TokenTransferPlan,
 } from "../lib/walletService";
 
 export type Phase = "loading" | "setup" | "unlock" | "ready";
@@ -63,9 +64,12 @@ interface AppApi {
   maxSendable: bigint;
   /** Build and sign a payment for review; nothing is broadcast. */
   prepareSend: (to: string, amount: bigint) => Promise<PaymentPlan>;
-  /** Broadcast a payment that was reviewed. */
-  broadcastPayment: (plan: PaymentPlan) => Promise<{ txid: string; fee: bigint }>;
-  transfer: (token: TokenHolding, to: string) => Promise<{ txid: string }>;
+  /** Build and sign a token transfer for review; nothing is broadcast. */
+  prepareTransfer: (token: TokenHolding, to: string) => Promise<TokenTransferPlan>;
+  /** Broadcast a payment or token transfer that was reviewed. */
+  broadcastPayment: (
+    plan: PaymentPlan | TokenTransferPlan,
+  ) => Promise<{ txid: string; fee: bigint }>;
   /** Verify the vault password and return the recovery phrase (Settings → backup). */
   revealMnemonic: (password: string) => Promise<string>;
 }
@@ -97,6 +101,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const probeDoneRef = useRef<boolean>(false);
   const settingsRef = useRef<Settings>(settings);
   settingsRef.current = settings;
+  /**
+   * Bumped by every lock, unlock and server or network switch. Work started in
+   * an older session (a scan, the unlock sequence, the address probe) checks it
+   * after each await and stops, so it cannot put a locked wallet's data back on
+   * screen or overwrite the scan of the server the user switched to.
+   */
+  const sessionRef = useRef(0);
   const lastActivityRef = useRef<number>(Date.now());
 
   const clearError = useCallback(() => setError(null), []);
@@ -131,17 +142,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const doRescan = useCallback(async () => {
     const svc = serviceRef.current;
     if (!svc) return;
+    const session = sessionRef.current;
     setScanning(true);
     try {
-      setScan(await svc.scan());
+      const result = await svc.scan();
+      if (session === sessionRef.current) setScan(result);
     } catch (e) {
-      setError(friendly(e));
+      // The previous scan stays on screen: a failed refresh is not an empty wallet.
+      if (session === sessionRef.current) setError(`Couldn't refresh: ${friendly(e)}`);
     } finally {
-      setScanning(false);
+      if (session === sessionRef.current) setScanning(false);
     }
   }, []);
 
   const teardown = useCallback(() => {
+    sessionRef.current += 1;
     serviceRef.current?.dispose();
     serviceRef.current = null;
     mnemonicRef.current = null;
@@ -154,6 +169,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const startRuntime = useCallback(
     async (mnemonic: string, coinType: number, s: Settings) => {
       teardown();
+      const session = sessionRef.current;
+      const stale = () => session !== sessionRef.current;
       mnemonicRef.current = mnemonic;
       coinTypeRef.current = coinType;
       const svc = buildService(mnemonic, coinType, s);
@@ -164,9 +181,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         await svc.connect();
       } catch (e) {
         // Connection issues are retried by the client; surface once.
-        setError(friendly(e));
+        if (!stale()) setError(friendly(e));
       }
+      if (stale()) return;
       await doRescan();
+      if (stale()) return;
 
       // One-shot per unlock: re-discover funds on receive addresses beyond the
       // persisted receiveIndex (restored / reinstalled wallet) via a gap-limit
@@ -175,6 +194,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         probeDoneRef.current = true;
         try {
           const active = await svc.probeForUsedAddresses(20, 200);
+          if (stale()) return;
           if (active !== null && active > s.receiveIndex) {
             const next = { ...s, receiveIndex: active };
             setSettings(next);
@@ -186,10 +206,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
           // Best-effort — the wallet keeps working with the known chain.
         }
       }
+      if (stale()) return;
 
-      svc.subscribe(() => {
-        void doRescan();
-      });
+      void svc
+        .subscribe(() => {
+          void doRescan();
+        })
+        .catch(() => {
+          /* live updates are best-effort; Refresh still works */
+        });
     },
     [buildService, doRescan, teardown],
   );
@@ -290,15 +315,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const next = svc.advanceAddress();
     await saveKey(SETTINGS_KEY, { ...settingsRef.current, receiveIndex: next.index });
     setSettings((s) => ({ ...s, receiveIndex: next.index }));
+    // Watch the new address too, or a payment to it shows only after a Refresh.
+    void svc
+      .subscribe(() => {
+        void doRescan();
+      })
+      .catch(() => {
+        /* best-effort */
+      });
     await doRescan();
   }, [doRescan]);
 
-  const prepareSend = useCallback(
-    async (to: string, amount: bigint) => {
-      const svc = serviceRef.current;
-      if (!svc || !scan) throw new Error("Wallet is locked");
-      // A payment whose broadcast failed may still have gone out. Nothing new
-      // is built until the server says what happened to it.
+  /**
+   * A payment whose broadcast failed may still have gone out. Nothing new is
+   * built until the server says what happened to it.
+   */
+  const settleEarlierPayment = useCallback(
+    async (svc: WalletService) => {
       const earlier = await svc.earlierPaymentSent();
       if (earlier) {
         void doRescan();
@@ -306,13 +339,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
           `Your previous payment went out after all (transaction ${earlier}). Check your balance before sending again.`,
         );
       }
+    },
+    [doRescan],
+  );
+
+  const prepareSend = useCallback(
+    async (to: string, amount: bigint) => {
+      const svc = serviceRef.current;
+      if (!svc || !scan) throw new Error("Wallet is locked");
+      await settleEarlierPayment(svc);
       return svc.buildPayment(scan.utxos, to, amount);
     },
-    [scan, doRescan],
+    [scan, settleEarlierPayment],
+  );
+
+  const prepareTransfer = useCallback(
+    async (token: TokenHolding, to: string) => {
+      const svc = serviceRef.current;
+      if (!svc || !scan) throw new Error("Wallet is locked");
+      await settleEarlierPayment(svc);
+      return svc.buildTokenTransfer(scan.utxos, token, to);
+    },
+    [scan, settleEarlierPayment],
   );
 
   const broadcastPayment = useCallback(
-    async (plan: PaymentPlan) => {
+    async (plan: PaymentPlan | TokenTransferPlan) => {
       const svc = serviceRef.current;
       if (!svc) throw new Error("Wallet is locked");
       const txid = await svc.broadcastPayment(plan);
@@ -320,17 +372,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return { txid, fee: plan.fee };
     },
     [doRescan],
-  );
-
-  const transfer = useCallback(
-    async (token: TokenHolding, to: string) => {
-      const svc = serviceRef.current;
-      if (!svc || !scan) throw new Error("Wallet is locked");
-      const res = await svc.transferToken(scan.utxos, token, to);
-      await doRescan();
-      return res;
-    },
-    [scan, doRescan],
   );
 
   const revealMnemonic = useCallback(async (password: string) => {
@@ -384,8 +425,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       newAddress,
       maxSendable: scan && serviceRef.current ? serviceRef.current.maxSendable(scan.utxos) : 0n,
       prepareSend,
+      prepareTransfer,
       broadcastPayment,
-      transfer,
       revealMnemonic,
     }),
     [
@@ -405,8 +446,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refresh,
       newAddress,
       prepareSend,
+      prepareTransfer,
       broadcastPayment,
-      transfer,
       revealMnemonic,
     ],
   );

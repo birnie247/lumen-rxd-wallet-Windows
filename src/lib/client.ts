@@ -1,0 +1,70 @@
+/**
+ * The SDK's ElectrumClient, made safe to lock and to watch many scripthashes.
+ *
+ * - After lock() it never connects again. The SDK's request() calls connect(),
+ *   which clears its "closed by user" flag and reopens the socket, so a scan
+ *   still running when the wallet locked reconnected and carried on.
+ * - Scripthash notifications go to one handler that knows every watched hash.
+ *   The SDK keeps one handler per method name, so each subscribe() replaced
+ *   the last one and only the last-subscribed address triggered a refresh.
+ * - A reconnect is reported. A new socket starts with no subscriptions, so the
+ *   caller must subscribe again.
+ */
+import { ElectrumClient } from "@radiant-core/sdk";
+
+export class WalletLockedError extends Error {
+  constructor() {
+    super("Wallet locked");
+    this.name = "WalletLockedError";
+  }
+}
+
+type NotificationHandlers = Map<string, (params: unknown[]) => void>;
+
+export class LockableElectrumClient extends ElectrumClient {
+  private locked = false;
+  private socketsOpened = 0;
+  /** Called after the client opens a second or later socket. */
+  onReconnect: (() => void) | null = null;
+
+  override async connect(): Promise<void> {
+    if (this.locked) throw new WalletLockedError();
+    const self = this as unknown as { ws?: unknown };
+    const before = self.ws;
+    await super.connect();
+    if (this.locked) {
+      this.close();
+      throw new WalletLockedError();
+    }
+    if (self.ws && self.ws !== before) {
+      this.socketsOpened += 1;
+      if (this.socketsOpened > 1) this.onReconnect?.();
+    }
+  }
+
+  override async request<T = unknown>(method: string, ...params: unknown[]): Promise<T> {
+    if (this.locked) throw new WalletLockedError();
+    return super.request<T>(method, ...params);
+  }
+
+  /** Send every notification for a hash in `watched` to `onUpdate`. */
+  routeScripthashUpdates(watched: Set<string>, onUpdate: (hash: string) => void): void {
+    // The SDK keeps notification handlers in a private map keyed by method.
+    const handlers = (this as unknown as { subscriptions: NotificationHandlers }).subscriptions;
+    handlers.set("blockchain.scripthash.subscribe", (params) => {
+      const hash = String(params[0]);
+      if (watched.has(hash)) onUpdate(hash);
+    });
+  }
+
+  /** Close for good: nothing can reconnect this client afterwards. */
+  lock(): void {
+    this.locked = true;
+    this.onReconnect = null;
+    this.close();
+  }
+
+  get isLocked(): boolean {
+    return this.locked;
+  }
+}

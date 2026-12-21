@@ -1,13 +1,15 @@
 /**
- * Glyph tokens (FT / NFT) discovered from this wallet's history, with a
- * simple transfer flow. Token-bearing UTXOs are never used as RXD funding
- * (ref-safe selection) so viewing/transferring here can't burn anything.
+ * Glyph tokens (FT / NFT) discovered from this wallet's token indexes, with a
+ * transfer flow that shows the signed transaction for review before it is
+ * broadcast. Token-bearing UTXOs are never used as RXD funding (ref-safe
+ * selection) so viewing/transferring here can't burn anything.
  */
 import { useState } from "react";
 import { waveResolve } from "@radiant-core/sdk";
 import { useApp, friendly } from "../state/AppContext";
-import type { TokenHolding } from "../lib/walletService";
-import { fmtRxd, shortHash } from "../lib/format";
+import type { TokenHolding, TokenTransferPlan } from "../lib/walletService";
+import { checkAddress } from "../lib/address";
+import { fmtRxd, fmtUnits, shortHash } from "../lib/format";
 import {
   Button,
   CheckIcon,
@@ -30,31 +32,38 @@ export function TokensView() {
   const [transferring, setTransferring] = useState<TokenHolding | null>(null);
 
   if (!scan) return null;
-  if (scan.tokens.length === 0) {
-    return (
-      <EmptyState
-        title="No Glyph tokens found"
-        body="FT and NFT token outputs owned by this wallet are discovered automatically from its transaction history."
-      />
-    );
-  }
 
   return (
-    <div className="space-y-3">
-      <p className="text-[12.5px] text-muted">
-        Token-bearing UTXOs are protected: they can never be spent as plain RXD
-        funding, and transfers move the token without consuming its value.
-      </p>
-      <ul className="space-y-3">
-        {scan.tokens.map((t) => (
-          <TokenCard key={`${t.txid}:${t.vout}`} token={t} onTransfer={() => setTransferring(t)} />
-        ))}
-      </ul>
+    <>
+      {scan.tokens.length === 0 ? (
+        <EmptyState
+          title="No Glyph tokens found"
+          body="FT and NFT token outputs owned by this wallet are discovered automatically from its addresses."
+        />
+      ) : (
+        <div className="space-y-3">
+          <p className="text-[12.5px] text-muted">
+            Token-bearing UTXOs are protected: they can never be spent as plain RXD
+            funding, and transfers move the token without consuming its value.
+          </p>
+          <ul className="space-y-3">
+            {scan.tokens.map((t) => (
+              <TokenCard key={`${t.txid}:${t.vout}`} token={t} onTransfer={() => setTransferring(t)} />
+            ))}
+          </ul>
+        </div>
+      )}
+      {/* Rendered apart from the list: sending the last token empties the list,
+          and the confirmation must stay up. */}
       {transferring && (
         <TransferModal token={transferring} onClose={() => setTransferring(null)} />
       )}
-    </div>
+    </>
   );
+}
+
+function tokenLabel(token: TokenHolding): string {
+  return token.kind === "ft" ? `${fmtUnits(token.value)} units` : "Unique item";
 }
 
 function TokenCard({ token, onTransfer }: { token: TokenHolding; onTransfer: () => void }) {
@@ -71,9 +80,7 @@ function TokenCard({ token, onTransfer }: { token: TokenHolding; onTransfer: () 
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[14px] font-semibold">
-            {isFt ? `${fmtRxd(token.value)} units` : "Unique item"}
-          </span>
+          <span className="text-[14px] font-semibold">{tokenLabel(token)}</span>
           {!token.mintedConfirmed && (
             <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10.5px] font-semibold text-accent">
               mint unconfirmed
@@ -104,15 +111,26 @@ function TokenCard({ token, onTransfer }: { token: TokenHolding; onTransfer: () 
 }
 
 function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () => void }) {
-  const { scan, settings, transfer } = useApp();
+  const { scan, settings, prepareTransfer, broadcastPayment } = useApp();
   const [recipient, setRecipient] = useState("");
   const [resolved, setResolved] = useState<{ name: string; address: string } | null>(null);
+  const [plan, setPlan] = useState<TokenTransferPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
 
   const trimmed = recipient.trim();
-  const destination = trimmed ? (BASE58.test(trimmed) ? trimmed : resolved?.address ?? null) : null;
+  const looksLikeAddress = BASE58.test(trimmed);
+  const candidate = trimmed ? (looksLikeAddress ? trimmed : resolved?.address ?? null) : null;
+  // A WAVE name can point at any address, so its target is checked too.
+  const addressCheck = candidate ? checkAddress(candidate, settings.network) : null;
+  const destination = addressCheck?.ok ? candidate : null;
+  const addressError =
+    addressCheck && !addressCheck.ok
+      ? looksLikeAddress
+        ? addressCheck.error
+        : `That WAVE name points to an address this wallet cannot pay. ${addressCheck.error}`
+      : null;
 
   const resolve = async () => {
     setBusy(true);
@@ -131,15 +149,30 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
     }
   };
 
-  const go = async () => {
+  const review = async () => {
     if (!destination) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await transfer(token, destination);
-      setDone(res.txid);
+      setPlan(await prepareTransfer(token, destination));
     } catch (e) {
       setError(friendly(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirm = async () => {
+    if (!plan) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setDone((await broadcastPayment(plan)).txid);
+    } catch (e) {
+      setError(
+        `Broadcast failed: ${friendly(e)}. The transfer may still have reached the network, so the wallet checks for it before you can send again.`,
+      );
+      setPlan(null);
     } finally {
       setBusy(false);
     }
@@ -157,7 +190,7 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
             <CheckIcon size={20} />
           </span>
           <div className="min-w-0">
-            <div className="text-[13.5px] font-semibold">Commit/reveal broadcast</div>
+            <div className="text-[13.5px] font-semibold">Transfer broadcast</div>
             <div className="break-all font-mono text-[11.5px] text-muted">{done}</div>
           </div>
         </div>
@@ -172,8 +205,52 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
     );
   }
 
+  if (plan) {
+    return (
+      <Modal title={`Confirm ${token.kind.toUpperCase()} transfer`} onClose={() => setPlan(null)} busy={busy}>
+        <dl className="space-y-2.5 text-[13.5px]">
+          <div className="flex items-start justify-between gap-4">
+            <dt className="shrink-0 text-muted">Token</dt>
+            <dd className="text-right font-semibold">{tokenLabel(token)}</dd>
+          </div>
+          <div className="flex items-start justify-between gap-4">
+            <dt className="shrink-0 text-muted">To</dt>
+            <dd className="break-all text-right font-mono text-[12px]">{plan.to}</dd>
+          </div>
+          {resolved && (
+            <div className="flex items-start justify-between gap-4">
+              <dt className="shrink-0 text-muted">WAVE name</dt>
+              <dd className="text-right">{resolved.name}</dd>
+            </div>
+          )}
+          <div className="flex items-start justify-between gap-4">
+            <dt className="shrink-0 text-muted">Network fee</dt>
+            <dd className="text-right">{`${fmtRxd(plan.fee)} RXD`}</dd>
+          </div>
+        </dl>
+        {error && (
+          <div className="mt-3">
+            <ErrorNote text={error} onDismiss={() => setError(null)} />
+          </div>
+        )}
+        <div className="mt-5 flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setPlan(null)} disabled={busy}>
+            Back
+          </Button>
+          <Button onClick={() => void confirm()} busy={busy}>
+            <SendIcon size={15} />
+            Confirm transfer
+          </Button>
+        </div>
+        <p className="mt-3 text-[11px] leading-relaxed text-faint">
+          Token transfers are irreversible. Double-check the recipient before confirming.
+        </p>
+      </Modal>
+    );
+  }
+
   return (
-    <Modal title={`Transfer ${token.kind.toUpperCase()}`} onClose={onClose}>
+    <Modal title={`Transfer ${token.kind.toUpperCase()}`} onClose={onClose} busy={busy}>
       <Field label="Recipient" hint="RXD address or WAVE name">
         <div className="flex gap-2">
           <input
@@ -186,7 +263,7 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
               setError(null);
             }}
           />
-          {!BASE58.test(trimmed) && trimmed && (
+          {!looksLikeAddress && trimmed && (
             <Button variant="subtle" className="shrink-0 px-3" onClick={resolve} busy={busy} title="Resolve WAVE name">
               {busy ? <Spinner /> : "WAVE"}
             </Button>
@@ -196,6 +273,11 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
           <div className="mt-1.5 break-all font-mono text-[11.5px] text-good">→ {resolved.address}</div>
         )}
       </Field>
+      {addressError && (
+        <div className="mt-3">
+          <ErrorNote text={addressError} />
+        </div>
+      )}
       {fundingTotal === 0n && (
         <div className="mt-3">
           <ErrorNote text="No spendable RXD available to pay the transfer fee." />
@@ -210,12 +292,10 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
         <Button variant="ghost" onClick={onClose} disabled={busy}>
           Cancel
         </Button>
-        <Button onClick={go} disabled={!destination || fundingTotal === 0n} busy={busy}>
-          <SendIcon size={15} />
-          Transfer
+        <Button onClick={() => void review()} disabled={!destination || fundingTotal === 0n} busy={busy}>
+          Review
         </Button>
       </div>
     </Modal>
   );
 }
-

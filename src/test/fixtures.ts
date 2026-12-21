@@ -52,14 +52,21 @@ export function inputsVerify(hex: string, utxos: TaggedUtxo[]): boolean {
     const prevTxid = radiantjs.deps.Buffer.from(input.prevTxId).toString("hex");
     const utxo = utxos.find((u) => u.txid === prevTxid && u.vout === input.outputIndex);
     if (!utxo) return false;
-    return new Interpreter().verify(
-      input.script,
-      radiantjs.Script.fromHex(utxo.script),
-      tx,
-      n,
-      flags,
-      new radiantjs.crypto.BN(utxo.value.toString()),
-    );
+    const prevScript = radiantjs.Script.fromHex(utxo.script);
+    const value = new radiantjs.crypto.BN(utxo.value.toString());
+    if (prevScript.isPublicKeyHashOut()) {
+      return new Interpreter().verify(input.script, prevScript, tx, n, flags, value);
+    }
+    // Token scripts: radiantjs's interpreter cannot run the ref opcodes (the
+    // OP_DROP after OP_PUSHINPUTREFSINGLETON drops the public key instead of
+    // the ref), so check what matters directly: the key is the one whose hash
+    // the script pays, and its FORKID signature covers this input and value.
+    const [sigChunk, pubChunk] = input.script.chunks;
+    const pubkey = new radiantjs.PublicKey(pubChunk.buf);
+    const keyHash = radiantjs.crypto.Hash.sha256ripemd160(pubkey.toBuffer()).toString("hex");
+    if (!utxo.script.includes(`76a914${keyHash}88ac`)) return false;
+    const signature = radiantjs.crypto.Signature.fromTxFormat(sigChunk.buf);
+    return radiantjs.Transaction.Sighash.verify(tx, signature, pubkey, n, prevScript, value, flags);
   });
 }
 
