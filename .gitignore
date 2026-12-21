@@ -6,3 +6,15 @@ src-tauri/target
 src-tauri/gen
 src-tauri/icons/source.png
 npm-debug.log*
+
+# Signing material and secrets: never commit these
+.env
+.env.*
+*.p12
+*.pfx
+*.p8
+*.pem
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile
