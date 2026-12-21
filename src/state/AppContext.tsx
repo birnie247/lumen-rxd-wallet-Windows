@@ -51,7 +51,8 @@ import {
   type TokenTransferPlan,
 } from "../lib/walletService";
 
-export type Phase = "loading" | "setup" | "unlock" | "ready";
+/** "error": the wallet file exists but cannot be read; nothing may be created over it. */
+export type Phase = "loading" | "setup" | "unlock" | "ready" | "error";
 export type Tab = "overview" | "history" | "tokens" | "addresses" | "settings";
 
 interface AppApi {
@@ -145,8 +146,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const vault = await loadVault();
         setPhase(vault ? "unlock" : "setup");
       } catch (e) {
+        // The file exists but can't be read. Setup would invite a new wallet
+        // over it, and it may hold the only copy of the vault.
         setError(friendly(e));
-        setPhase("setup");
+        setPhase("error");
       }
     })();
   }, []);

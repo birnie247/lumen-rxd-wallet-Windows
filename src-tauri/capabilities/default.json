@@ -7,8 +7,17 @@
   ],
   "permissions": [
     "core:default",
-    "store:default",
-    "opener:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://rxdexplorer.com" },
+        { "url": "https://rxdexplorer.com/*" },
+        { "url": "https://testnet.radiantexplorer.com/*" },
+        { "url": "https://radiantcore.org" },
+        { "url": "https://radiantcore.org/*" },
+        { "url": "https://github.com/Radiant-Core" }
+      ]
+    },
     "core:window:allow-set-content-protected"
   ]
 }
