@@ -105,15 +105,19 @@ jobs:
         run: npm run tauri build -- --target aarch64-apple-darwin
 
       # The app can't be started on an Intel runner. Check instead that it is an
-      # Apple Silicon build with the linker's ad-hoc signature intact: Apple
-      # Silicon Macs refuse to run unsigned code.
+      # Apple Silicon build with its code signature intact: Apple Silicon Macs
+      # refuse to run unsigned code. With no signing identity Tauri leaves the
+      # bundle unsigned, so the signature is the linker's ad-hoc one on the
+      # program file. Inside the unsigned bundle codesign would judge the whole
+      # bundle, so the program file is checked on a copy outside it.
       - name: Verify the .app was produced (Apple Silicon, signed)
         run: |
           app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Lumen RXD Wallet.app"
           test -d "$app"
           for f in "$app"/Contents/MacOS/*; do
             test "$(lipo -archs "$f")" = arm64
-            codesign --verify --verbose=2 "$f"
+            cp "$f" "$RUNNER_TEMP/program-file"
+            codesign --verify --verbose=2 "$RUNNER_TEMP/program-file"
           done
 
       - name: Run the Rust tests (wallet file storage)
