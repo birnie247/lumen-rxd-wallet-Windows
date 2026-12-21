@@ -149,11 +149,13 @@ jobs:
           fi
 
       # The builds are not code-signed, so a checksum published with the release
-      # is how a download can be checked against what CI built.
+      # is how a download can be checked against what CI built. GitHub serves a
+      # release file with spaces in its name with dots instead, so the list uses
+      # dots too and `sha256sum -c SHA256SUMS.txt` works on the downloads.
       - name: Checksums
         run: |
           find dist -type f \( -name '*.dmg' -o -name '*.exe' \) | sort | while read -r f; do
-            printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")"
+            printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f" | tr ' ' '.')"
           done > SHA256SUMS.txt
           cat SHA256SUMS.txt
           {
