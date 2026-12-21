@@ -19,6 +19,7 @@ import { HDWallet, type NetworkName } from "@radiant-core/sdk";
 import { decryptPayload, encryptPayload, type VaultBlob } from "../lib/crypto";
 import { assessPassword } from "../lib/password";
 import {
+  loadKey,
   loadVault,
   loadSettings,
   loadSettingsChecked,
@@ -28,6 +29,14 @@ import {
   SETTINGS_KEY,
   type Settings,
 } from "../lib/store";
+import { clampReceiveIndex, MAX_RECEIVE_INDEX } from "../lib/settings";
+
+/**
+ * The txid of a payment whose broadcast failed. It may still have gone out,
+ * so it is stored with the wallet and asked about before any new payment is
+ * built, whatever happened in between (lock, server switch, restart).
+ */
+const UNSETTLED_KEY = "unsettledPayment";
 import {
   describeWait,
   passwordWaitMs,
@@ -117,6 +126,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * screen or overwrite the scan of the server the user switched to.
    */
   const sessionRef = useRef(0);
+  /** Numbers each scan: only the latest one started may update the screen. */
+  const scanSeqRef = useRef(0);
   const lastActivityRef = useRef<number>(Date.now());
 
   const clearError = useCallback(() => setError(null), []);
@@ -156,15 +167,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const svc = serviceRef.current;
     if (!svc) return;
     const session = sessionRef.current;
+    const seq = ++scanSeqRef.current;
+    // An older scan that finishes last must not replace a newer one's result.
+    const current = () => session === sessionRef.current && seq === scanSeqRef.current;
     setScanning(true);
     try {
       const result = await svc.scan();
-      if (session === sessionRef.current) setScan(result);
+      if (current()) setScan(result);
     } catch (e) {
       // The previous scan stays on screen: a failed refresh is not an empty wallet.
-      if (session === sessionRef.current) setError(`Couldn't refresh: ${friendly(e)}`);
+      if (current()) setError(`Couldn't refresh: ${friendly(e)}`);
     } finally {
-      if (session === sessionRef.current) setScanning(false);
+      if (current()) setScanning(false);
     }
   }, []);
 
@@ -208,11 +222,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         try {
           const active = await svc.probeForUsedAddresses(20, 200);
           if (stale()) return;
-          if (active !== null && active > s.receiveIndex) {
-            const next = { ...s, receiveIndex: active };
+          // From the settings as they are now (they may have changed during
+          // the probe), never shrinking the window, and within the limit.
+          const now = settingsRef.current;
+          const target = active === null ? null : clampReceiveIndex(active);
+          if (target !== null && target > now.receiveIndex) {
+            const next = { ...now, receiveIndex: target };
             setSettings(next);
             await saveKey(SETTINGS_KEY, next);
-            svc.expandTo(active);
+            svc.expandTo(target);
             await doRescan();
           }
         } catch {
@@ -239,6 +257,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!assessment.ok) throw new Error(assessment.message ?? "Password rejected");
       // Fail fast on an invalid phrase before touching storage.
       HDWallet.fromMnemonic(mnemonic, { coinType });
+      // Never replace a saved wallet: setup can be reached with one on disk
+      // (a failed read at start), and its phrase may be the only backup.
+      if (await loadVault()) {
+        throw new Error(
+          "A wallet is already saved on this computer. Unlock it, or erase it first if you mean to replace it.",
+        );
+      }
       const blob: VaultBlob = await encryptPayload({ mnemonic, coinType }, password);
       const s = await loadSettings();
       await saveKey(VAULT_KEY, blob);
@@ -299,6 +324,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       teardown();
       await removeKey(VAULT_KEY);
       await recordRightPassword(); // the wait belonged to the erased wallet
+      await removeKey(UNSETTLED_KEY);
       const s: Settings = {
         network: "mainnet",
         customEndpoint: "",
@@ -350,6 +376,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const newAddress = useCallback(async () => {
     const svc = serviceRef.current;
     if (!svc) return;
+    if (settingsRef.current.receiveIndex >= MAX_RECEIVE_INDEX) {
+      setError(`This wallet already uses the most receive addresses it can watch (${MAX_RECEIVE_INDEX}).`);
+      return;
+    }
     const next = svc.advanceAddress();
     await saveKey(SETTINGS_KEY, { ...settingsRef.current, receiveIndex: next.index });
     setSettings((s) => ({ ...s, receiveIndex: next.index }));
@@ -366,15 +396,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /**
    * A payment whose broadcast failed may still have gone out. Nothing new is
-   * built until the server says what happened to it.
+   * built until the server says what happened to it. The txid is stored, so a
+   * lock, a server switch or a restart does not forget it; while the server
+   * cannot say, it stays stored and new payments wait.
    */
   const settleEarlierPayment = useCallback(
     async (svc: WalletService) => {
-      const earlier = await svc.earlierPaymentSent();
-      if (earlier) {
+      const txid = await loadKey<string>(UNSETTLED_KEY);
+      if (!txid) return;
+      const sent = await svc.paymentKnown(txid);
+      await removeKey(UNSETTLED_KEY);
+      if (sent) {
         void doRescan();
         throw new Error(
-          `Your previous payment went out after all (transaction ${earlier}). Check your balance before sending again.`,
+          `Your previous payment went out after all (transaction ${txid}). Check your balance before sending again.`,
         );
       }
     },
@@ -405,7 +440,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (plan: PaymentPlan | TokenTransferPlan) => {
       const svc = serviceRef.current;
       if (!svc) throw new Error("Wallet is locked");
-      const txid = await svc.broadcastPayment(plan);
+      let txid: string;
+      try {
+        txid = await svc.broadcastPayment(plan);
+      } catch (e) {
+        await saveKey(UNSETTLED_KEY, plan.txid);
+        throw e;
+      }
       void doRescan();
       return { txid, fee: plan.fee };
     },
@@ -422,6 +463,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const mark = () => {
       lastActivityRef.current = Date.now();
     };
+    // Unlocking is activity: without this, a wallet that sat locked longer
+    // than the timeout locked again on the first check unless the mouse moved.
+    mark();
     const events: (keyof WindowEventMap)[] = ["mousemove", "mousedown", "keydown", "touchstart"];
     events.forEach((e) => window.addEventListener(e, mark, { passive: true }));
     const iv = setInterval(() => {
@@ -443,7 +487,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       online,
       error,
       clearError,
-      currentAddress: serviceRef.current?.currentAddress ?? null,
+      // Address, path and index only: the SDK's key object also carries the WIF.
+      currentAddress: serviceRef.current
+        ? (({ address, path, index }) => ({ address, path, index }))(serviceRef.current.currentAddress)
+        : null,
       addresses:
         serviceRef.current?.addresses.map(({ index, path, address, change }) => ({
           index,

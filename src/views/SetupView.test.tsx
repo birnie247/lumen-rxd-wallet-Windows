@@ -2,14 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
-const window_ = vi.hoisted(() => ({ calls: [] as boolean[], release: null as null | (() => void) }));
+const window_ = vi.hoisted(() => ({ calls: [] as boolean[], pending: [] as (() => void)[] }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
     setContentProtected: (on: boolean) => {
       window_.calls.push(on);
       // Protection takes effect asynchronously; the test decides when.
       return new Promise<void>((resolve) => {
-        window_.release = resolve;
+        window_.pending.push(resolve);
       });
     },
   }),
@@ -23,15 +23,20 @@ import { SetupView } from "./SetupView";
 
 beforeEach(() => {
   window_.calls = [];
-  window_.release = null;
 });
-afterEach(cleanup);
+afterEach(async () => {
+  cleanup();
+  await protectionTakesEffect(); // finish the releases, so the next test starts idle
+});
 
-/** Resolve the pending setContentProtected call. */
+/** Let every queued setContentProtected call complete, in order. */
 async function protectionTakesEffect() {
-  await act(async () => {
-    window_.release?.();
-  });
+  for (let i = 0; i < 5 && window_.pending.length > 0; i++) {
+    const calls = window_.pending.splice(0);
+    await act(async () => {
+      calls.forEach((resolve) => resolve());
+    });
+  }
 }
 
 function shownWords(): string[] {
@@ -96,9 +101,12 @@ describe("creating a wallet", () => {
 });
 
 describe("restoring a wallet", () => {
-  it("blocks screen capture while the phrase is typed", async () => {
+  it("shows the phrase box only once screen capture is blocked", async () => {
     render(<SetupView />);
     fireEvent.click(screen.getByText("Restore a wallet"));
     expect(window_.calls).toEqual([true]);
+    expect(screen.queryByPlaceholderText(/Enter your 12 words/)).toBeNull();
+    await protectionTakesEffect();
+    expect(screen.getByPlaceholderText(/Enter your 12 words/)).toBeTruthy();
   });
 });

@@ -1,4 +1,4 @@
-import type { CaptureBlock } from "../lib/screenCapture";
+import { captureMayBeSeen, type CaptureBlock } from "../lib/screenCapture";
 
 /**
  * The words of a recovery phrase, drawn only once screen capture is blocked
@@ -6,9 +6,7 @@ import type { CaptureBlock } from "../lib/screenCapture";
  * reaches the clipboard history and, with clipboard sync, other devices.
  */
 export function SeedWords({ words, capture }: { words: string[]; capture: CaptureBlock }) {
-  if (capture === "pending") {
-    return <p className="py-6 text-center text-[12.5px] text-faint">Hiding this window from screen capture…</p>;
-  }
+  if (capture === "pending") return <CapturePending />;
   return (
     <>
       <div
@@ -28,12 +26,32 @@ export function SeedWords({ words, capture }: { words: string[]; capture: Captur
           </div>
         ))}
       </div>
-      {capture === "unavailable" && (
-        <p className="mt-3 text-[12px] text-warn">
-          This window could not be hidden from screen capture. Do not share or record your
-          screen while the phrase is shown.
-        </p>
-      )}
+      <CaptureWarning capture={capture} />
     </>
   );
+}
+
+export function CapturePending() {
+  return <p className="py-6 text-center text-[12.5px] text-faint">Hiding this window from screen capture…</p>;
+}
+
+/** Shown when the block failed, and always on macOS, where it can be bypassed. */
+export function CaptureWarning({ capture }: { capture: CaptureBlock }) {
+  if (capture === "unavailable") {
+    return (
+      <p className="mt-3 text-[12px] text-warn">
+        This window could not be hidden from screen capture. Do not share or record your
+        screen while the phrase is shown.
+      </p>
+    );
+  }
+  if (captureMayBeSeen()) {
+    return (
+      <p className="mt-3 text-[12px] text-warn">
+        Screen sharing and recording apps on recent macOS can still capture this window. Do
+        not share or record your screen while the phrase is shown.
+      </p>
+    );
+  }
+  return null;
 }

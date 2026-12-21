@@ -4,9 +4,9 @@
  * broadcast. Token-bearing UTXOs are never used as RXD funding (ref-safe
  * selection) so viewing/transferring here can't burn anything.
  */
-import { useState } from "react";
-import { waveResolve } from "@radiant-core/sdk";
+import { useRef, useState } from "react";
 import { useApp, friendly } from "../state/AppContext";
+import { lookupWave } from "../lib/wave";
 import type { TokenHolding, TokenTransferPlan } from "../lib/walletService";
 import { checkAddress } from "../lib/address";
 import { fmtRxd, fmtUnits, shortHash } from "../lib/format";
@@ -83,7 +83,7 @@ function TokenCard({ token, onTransfer }: { token: TokenHolding; onTransfer: () 
           <span className="text-[14px] font-semibold">{tokenLabel(token)}</span>
           {!token.mintedConfirmed && (
             <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10.5px] font-semibold text-accent">
-              mint unconfirmed
+              unconfirmed
             </span>
           )}
         </div>
@@ -94,11 +94,11 @@ function TokenCard({ token, onTransfer }: { token: TokenHolding; onTransfer: () 
           <CopyButton text={token.refDisplay} />
           <button
             className="flex items-center gap-1 text-muted hover:text-text"
-            title="View token tx in explorer"
+            title="View the transaction that holds this token"
             onClick={() => void openExternal(explorerTxUrl(settings.network, token.txid))}
           >
             <ExternalIcon />
-            mint tx
+            token tx
           </button>
         </div>
       </div>
@@ -118,6 +118,9 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  // What the recipient field holds now: a WAVE answer for an older entry is dropped.
+  const recipientNow = useRef(recipient);
+  recipientNow.current = recipient;
 
   const trimmed = recipient.trim();
   const looksLikeAddress = BASE58.test(trimmed);
@@ -133,17 +136,19 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
       : null;
 
   const resolve = async () => {
+    const name = trimmed;
     setBusy(true);
     setError(null);
     try {
-      const rec = await waveResolve(trimmed);
-      if (rec.registered && rec.address) setResolved({ name: trimmed, address: rec.address });
+      const address = await lookupWave(name);
+      if (recipientNow.current.trim() !== name) return; // the field changed meanwhile
+      if (address) setResolved({ name, address });
       else {
         setResolved(null);
-        setError(`“${trimmed}” is not a registered WAVE name`);
+        setError(`“${name}” is not a registered WAVE name`);
       }
     } catch (e) {
-      setError(friendly(e));
+      if (recipientNow.current.trim() === name) setError(friendly(e));
     } finally {
       setBusy(false);
     }
@@ -223,6 +228,10 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
               <dd className="text-right">{resolved.name}</dd>
             </div>
           )}
+          <div className="flex items-start justify-between gap-4">
+            <dt className="shrink-0 text-muted">Token ref</dt>
+            <dd className="break-all text-right font-mono text-[12px]">{token.refDisplay}</dd>
+          </div>
           <div className="flex items-start justify-between gap-4">
             <dt className="shrink-0 text-muted">Network fee</dt>
             <dd className="text-right">{`${fmtRxd(plan.fee)} RXD`}</dd>

@@ -23,22 +23,24 @@ type NotificationHandlers = Map<string, (params: unknown[]) => void>;
 
 export class LockableElectrumClient extends ElectrumClient {
   private locked = false;
-  private socketsOpened = 0;
-  /** Called after the client opens a second or later socket. */
+  /** The socket last seen open, to tell a reconnect from the first connect. */
+  private lastSocket: unknown = undefined;
+  /** Called once each time the client opens a socket after its first. */
   onReconnect: (() => void) | null = null;
 
   override async connect(): Promise<void> {
     if (this.locked) throw new WalletLockedError();
-    const self = this as unknown as { ws?: unknown };
-    const before = self.ws;
     await super.connect();
     if (this.locked) {
       this.close();
       throw new WalletLockedError();
     }
-    if (self.ws && self.ws !== before) {
-      this.socketsOpened += 1;
-      if (this.socketsOpened > 1) this.onReconnect?.();
+    // Several callers can be waiting on the same new socket: report it once.
+    const ws = (this as unknown as { ws?: unknown }).ws;
+    if (ws && ws !== this.lastSocket) {
+      const reconnect = this.lastSocket !== undefined;
+      this.lastSocket = ws;
+      if (reconnect) this.onReconnect?.();
     }
   }
 

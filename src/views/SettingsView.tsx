@@ -35,6 +35,11 @@ export function SettingsView() {
     try {
       const check = checkEndpoint(endpoint);
       if (!check.ok) throw new Error(check.error);
+      // The default server is on mainnet. (The wallet also checks every
+      // server's chain before using it.)
+      if (network === "testnet" && !check.value) {
+        throw new Error("Testnet needs a testnet server: enter one above. The default server is on mainnet.");
+      }
       await updateSettings({ network, customEndpoint: check.value });
     } catch (e) {
       setNetError(friendly(e));
@@ -254,7 +259,7 @@ function RevealModal({
   };
 
   return (
-    <Modal title="Recovery phrase" onClose={onClose} width={520}>
+    <Modal title="Recovery phrase" onClose={onClose} width={520} busy={busy}>
       {!words ? (
         <div className="space-y-4">
           <p className="text-[13px] text-muted">
@@ -331,7 +336,7 @@ function ChangePwModal({
   };
 
   return (
-    <Modal title="Change password" onClose={onClose}>
+    <Modal title="Change password" onClose={onClose} busy={busy}>
       {ok ? (
         <div className="space-y-4">
           <p className="text-[13.5px] font-medium text-good">Password updated.</p>
@@ -426,7 +431,7 @@ function EraseModal({
   };
 
   return (
-    <Modal title="Erase wallet" onClose={onClose}>
+    <Modal title="Erase wallet" onClose={onClose} busy={busy}>
       <div className="space-y-4">
         <p className="text-[13px] leading-relaxed text-bad">
           Only do this if you have your 12-word recovery phrase saved. This

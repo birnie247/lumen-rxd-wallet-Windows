@@ -92,33 +92,44 @@ describe("broadcasting", () => {
     await expect(svc.broadcastPayment(plan)).rejects.toThrow(/answered with transaction/);
   });
 
-  it("after a failed broadcast, finds that payment on the server instead of letting another be built", async () => {
+  it("lets a failed broadcast's error through", async () => {
     const { svc, plan } = planned();
     vi.spyOn(svc.client, "broadcastTx").mockRejectedValue(new Error("Request timed out"));
     await expect(svc.broadcastPayment(plan)).rejects.toThrow(/timed out/);
+  });
+});
 
+describe("looking up a payment whose broadcast failed", () => {
+  function planned() {
+    const svc = makeWallet();
+    const plan = svc.buildPayment([utxoFor(svc.addresses[0], 10n * RXD)], OTHER_ADDRESS, RXD);
+    return { svc, plan };
+  }
+
+  it("knows it went out when the server has bytes that hash to its txid", async () => {
+    const { svc, plan } = planned();
     vi.spyOn(svc.client, "request").mockResolvedValue(plan.hex);
-    await expect(svc.earlierPaymentSent()).resolves.toBe(plan.txid);
-    // Settled: nothing is pending any more.
-    await expect(svc.earlierPaymentSent()).resolves.toBeNull();
+    await expect(svc.paymentKnown(plan.txid)).resolves.toBe(true);
   });
 
-  it("forgets a failed payment the server has never seen", async () => {
+  it("knows it did not when the server has never seen it", async () => {
     const { svc, plan } = planned();
-    vi.spyOn(svc.client, "broadcastTx").mockRejectedValue(new Error("Connection closed"));
-    await expect(svc.broadcastPayment(plan)).rejects.toThrow();
     vi.spyOn(svc.client, "request").mockRejectedValue(
       new Error("No such mempool or blockchain transaction. Use gettransaction for wallet transactions."),
     );
-    await expect(svc.earlierPaymentSent()).resolves.toBeNull();
+    await expect(svc.paymentKnown(plan.txid)).resolves.toBe(false);
   });
 
-  it("stays unsettled when the server's copy does not hash to the txid", async () => {
+  it("cannot tell when the server's copy does not hash to the txid", async () => {
     const { svc, plan } = planned();
-    vi.spyOn(svc.client, "broadcastTx").mockRejectedValue(new Error("Connection closed"));
-    await expect(svc.broadcastPayment(plan)).rejects.toThrow();
     const forged = plan.hex.slice(0, -2) + (plan.hex.endsWith("00") ? "01" : "00");
     vi.spyOn(svc.client, "request").mockResolvedValue(forged);
-    await expect(svc.earlierPaymentSent()).rejects.toThrow(/does not match/);
+    await expect(svc.paymentKnown(plan.txid)).rejects.toThrow(/does not match/);
+  });
+
+  it("cannot tell when the lookup itself fails", async () => {
+    const { svc, plan } = planned();
+    vi.spyOn(svc.client, "request").mockRejectedValue(new Error("Request timed out"));
+    await expect(svc.paymentKnown(plan.txid)).rejects.toThrow(/timed out/);
   });
 });

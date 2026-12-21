@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkEndpoint, sanitizeSettings } from "./settings";
+import { checkEndpoint, clampReceiveIndex, MAX_RECEIVE_INDEX, sanitizeSettings } from "./settings";
 
 describe("checkEndpoint", () => {
   it("accepts a wss:// host, with or without a port, and normalises it", () => {
@@ -29,6 +29,15 @@ describe("checkEndpoint", () => {
     ]) {
       expect(checkEndpoint(bad).ok, bad).toBe(false);
     }
+  });
+});
+
+describe("receive index", () => {
+  it("allows up to 10,000 addresses, and New address and the probe stop there", () => {
+    expect(sanitizeSettings({ receiveIndex: MAX_RECEIVE_INDEX }).settings.receiveIndex).toBe(10_000);
+    expect(sanitizeSettings({ receiveIndex: MAX_RECEIVE_INDEX + 1 }).problems.length).toBe(1);
+    expect(clampReceiveIndex(25_000)).toBe(MAX_RECEIVE_INDEX);
+    expect(clampReceiveIndex(7)).toBe(7);
   });
 });
 

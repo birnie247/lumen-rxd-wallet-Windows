@@ -8,7 +8,7 @@ import { detectCoinType } from "../lib/coinTypes";
 import { pickCheckPositions, wordsMatch } from "../lib/backupCheck";
 import { useScreenCaptureBlock } from "../lib/screenCapture";
 import { useApp, friendly } from "../state/AppContext";
-import { SeedWords } from "../components/SeedWords";
+import { CapturePending, CaptureWarning, SeedWords } from "../components/SeedWords";
 import {
   Button,
   CheckIcon,
@@ -344,14 +344,17 @@ function BackupCheck({
 }
 
 function RestoreFlow({ onBack }: { onBack: () => void }) {
+  const { settings } = useApp();
   const [phrase, setPhrase] = useState("");
   const [coinMode, setCoinMode] = useState<CoinMode>("auto");
   const [detecting, setDetecting] = useState(false);
   const [detected, setDetected] = useState<number | null>(null);
+  const [activityFound, setActivityFound] = useState<boolean | null>(null);
   const [step, setStep] = useState<Step>("phrase");
   const [error, setError] = useState<string | null>(null);
-  // The phrase is typed in full here: keep it out of screen capture too.
-  useScreenCaptureBlock(step === "phrase");
+  // The phrase is typed in full here: keep it out of screen capture too, and
+  // draw the box (which may hold a phrase on coming back) only once blocked.
+  const capture = useScreenCaptureBlock(step === "phrase");
 
   const normalized = phrase.trim().toLowerCase().replace(/\s+/g, " ");
   const manualCoinType = coinMode === "auto" ? RADIANT_COIN_TYPE : coinMode;
@@ -371,6 +374,7 @@ function RestoreFlow({ onBack }: { onBack: () => void }) {
   const chooseMode = (m: CoinMode) => {
     setCoinMode(m);
     setDetected(null);
+    setActivityFound(null);
     setError(null);
   };
 
@@ -382,8 +386,14 @@ function RestoreFlow({ onBack }: { onBack: () => void }) {
     }
     setDetecting(true);
     try {
-      const res = await detectCoinType(normalized);
+      // On the wallet's own server, the custom one when set.
+      const res = await detectCoinType(
+        normalized,
+        settings?.network ?? "mainnet",
+        settings?.customEndpoint || undefined,
+      );
       setDetected(res.coinType);
+      setActivityFound(res.found);
       setStep("password");
     } catch (e) {
       setError(friendly(e));
@@ -398,6 +408,8 @@ function RestoreFlow({ onBack }: { onBack: () => void }) {
         <h2 className="mb-4 text-[15px] font-semibold">Set a password</h2>
         {detected !== null && (
           <p className="mb-3 text-[12px] text-muted">
+            {activityFound === false &&
+              "No activity was found for coin type 512 or 0, so this restores with 512. If the wallet then looks empty, erase it and restore with the other coin type. "}
             Restoring with coin type {detected} —{" "}
             <span className="font-mono">m/44′/{detected}′/0′/…</span>
           </p>
@@ -426,23 +438,30 @@ function RestoreFlow({ onBack }: { onBack: () => void }) {
     <div className="space-y-4">
       <div className="rounded-2xl border border-line bg-card p-5">
         <h2 className="mb-3 text-[15px] font-semibold">Recovery phrase</h2>
-        <textarea
-          className={`${inputCls} min-h-[92px] resize-y font-mono text-[13px] leading-relaxed`}
-          placeholder="Enter your 12 words separated by spaces…"
-          spellCheck={false}
-          autoComplete="off"
-          autoCapitalize="off"
-          value={phrase}
-          onChange={(e) => {
-            setPhrase(e.target.value);
-            setError(null);
-          }}
-          autoFocus
-        />
-        {normalized.length > 0 && !valid && (
-          <p className="mt-2 text-[12.5px] text-bad">
-            That doesn't look like a valid 12-word BIP-39 phrase.
-          </p>
+        {capture === "pending" ? (
+          <CapturePending />
+        ) : (
+          <>
+            <textarea
+              className={`${inputCls} min-h-[92px] resize-y font-mono text-[13px] leading-relaxed`}
+              placeholder="Enter your 12 words separated by spaces…"
+              spellCheck={false}
+              autoComplete="off"
+              autoCapitalize="off"
+              value={phrase}
+              onChange={(e) => {
+                setPhrase(e.target.value);
+                setError(null);
+              }}
+              autoFocus
+            />
+            {normalized.length > 0 && !valid && (
+              <p className="mt-2 text-[12.5px] text-bad">
+                That doesn't look like a valid 12-word BIP-39 phrase.
+              </p>
+            )}
+            <CaptureWarning capture={capture} />
+          </>
         )}
       </div>
 

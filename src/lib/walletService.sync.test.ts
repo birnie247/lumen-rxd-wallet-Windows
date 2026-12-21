@@ -1,16 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { p2pkhScript, scriptHash } from "@radiant-core/sdk";
 import { tokenScriptHashesFor, type WalletService } from "./walletService";
-import { makeWallet } from "../test/fixtures";
+import { GENESIS } from "./network";
+import { makeWallet, RXD, utxoFor } from "../test/fixtures";
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-/** An honest, empty server; `overrides` replace single methods. */
+/** An honest, empty mainnet server; `overrides` replace single methods. */
 function quietServer(svc: WalletService) {
   vi.spyOn(svc.client, "connect").mockResolvedValue();
+  vi.spyOn(svc.client, "request").mockImplementation(async (method: string) => {
+    if (method === "server.features") return { genesis_hash: GENESIS.mainnet };
+    throw new Error("not served");
+  });
   vi.spyOn(svc.client, "getBalance").mockResolvedValue({ confirmed: 0n, unconfirmed: 0n });
   vi.spyOn(svc.client, "listUnspent").mockResolvedValue([]);
   vi.spyOn(svc.client, "getHistory").mockResolvedValue([]);
@@ -46,7 +51,53 @@ describe("a failed request is an error, not an empty wallet", () => {
   });
 });
 
+describe("addresses beyond the receive index", () => {
+  it("counts the balance and outputs of a used address the scan discovers", async () => {
+    // Change on external #25: the receive index is back at 0 after a restore.
+    const svc = makeWallet(0);
+    quietServer(svc);
+    const far = svc.hd.deriveRange(25, 1, 0)[0];
+    const utxo = utxoFor(far, 5n * RXD);
+    const first = svc.addresses[0].address; // paid from earlier, now empty
+    vi.spyOn(svc.client, "getHistory").mockImplementation(async (key: string) =>
+      key === far.address || key === first ? [{ tx_hash: utxo.txid, height: 9 }] : [],
+    );
+    vi.spyOn(svc.client, "getBalance").mockImplementation(async (key: string) =>
+      key === far.address ? { confirmed: 5n * RXD, unconfirmed: 0n } : { confirmed: 0n, unconfirmed: 0n },
+    );
+    vi.spyOn(svc.client, "listUnspent").mockImplementation(async (key: string) =>
+      key === far.address ? [{ ...utxo }] : [],
+    );
+    const scan = await svc.scan();
+    expect(scan.confirmed).toBe(5n * RXD);
+    expect(scan.utxos.map((u) => u.address)).toEqual([far.address]);
+  });
+});
+
 describe("unconfirmed rows", () => {
+  it("lists unconfirmed transactions first", async () => {
+    const svc = makeWallet();
+    quietServer(svc);
+    const address = svc.addresses[0].address;
+    vi.spyOn(svc.client, "getHistory").mockImplementation(async (key: string) =>
+      key === address
+        ? [
+            { tx_hash: "cc".repeat(32), height: 100 },
+            { tx_hash: "dd".repeat(32), height: 0 },
+          ]
+        : [],
+    );
+    vi.spyOn(svc as any, "parseTx").mockResolvedValue({
+      outputs: [{ satoshis: 5000, script: { toHex: () => p2pkhScript(address) } }],
+      inputs: [],
+    });
+    vi.spyOn(svc as any, "resolveTime").mockImplementation(async (h: unknown) =>
+      (h as number) > 0 ? 1_700_000_000 : undefined,
+    );
+    const scan = await svc.scan();
+    expect(scan.history.map((h) => h.height)).toEqual([0, 100]);
+  });
+
   it("treats the server's height -1 (unconfirmed parent) as unconfirmed", async () => {
     const svc = makeWallet();
     quietServer(svc);

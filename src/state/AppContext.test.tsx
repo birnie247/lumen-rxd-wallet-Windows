@@ -110,6 +110,44 @@ describe("locking during work", () => {
     expect(services[0].subscribe).not.toHaveBeenCalled();
   });
 
+  it("the scan started last wins, even when an older one finishes after it", async () => {
+    const api = await mount();
+    await act(async () => {
+      const unlocking = api.current.unlock("pw");
+      await waitFor(() => expect(services[0]?.scans.length).toBe(1));
+      services[0].scans[0].resolve(result(1n));
+      await unlocking;
+    });
+    let older!: Promise<void>;
+    let newer!: Promise<void>;
+    act(() => {
+      older = api.current.refresh();
+    });
+    await waitFor(() => expect(services[0].scans.length).toBe(2));
+    act(() => {
+      newer = api.current.refresh();
+    });
+    await waitFor(() => expect(services[0].scans.length).toBe(3));
+    await act(async () => {
+      services[0].scans[2].resolve(result(3n));
+      await newer;
+      services[0].scans[1].resolve(result(2n));
+      await older;
+    });
+    expect(api.current.scan?.confirmed).toBe(3n);
+  });
+
+  it("creating a wallet never overwrites one already saved", async () => {
+    const api = await mount();
+    let message = "";
+    await act(async () => {
+      await api.current
+        .createWallet(TEST_MNEMONIC, "a long enough password!", 512)
+        .catch((e: Error) => (message = e.message));
+    });
+    expect(message).toMatch(/already/);
+  });
+
   it("a scan from before a server switch cannot overwrite the new server's scan", async () => {
     const api = await mount();
     await act(async () => {

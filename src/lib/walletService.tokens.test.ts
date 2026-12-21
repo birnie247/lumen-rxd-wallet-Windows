@@ -8,6 +8,7 @@ import {
   type DerivedKey,
 } from "@radiant-core/sdk";
 import { tokenScriptHashesFor, type TokenHolding, type WalletService } from "./walletService";
+import { GENESIS } from "./network";
 import {
   inputsVerify,
   makeWallet,
@@ -52,7 +53,10 @@ function serve(
     if (!hex) throw new Error("No such mempool or blockchain transaction");
     return hex;
   });
-  vi.spyOn(svc.client, "request").mockRejectedValue(new Error("not served"));
+  vi.spyOn(svc.client, "request").mockImplementation(async (method: string) => {
+    if (method === "server.features") return { genesis_hash: GENESIS.mainnet };
+    throw new Error("not served");
+  });
 }
 
 describe("finding tokens", () => {

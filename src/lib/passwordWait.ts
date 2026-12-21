@@ -30,9 +30,13 @@ async function read(): Promise<{ failures: number; until: number }> {
     : { failures: 0, until: 0 };
 }
 
-/** How long until the password may be tried again (0 = now). */
+/**
+ * How long until the password may be tried again (0 = now). Never more than
+ * the maximum wait: a wrong password typed while the clock ran fast must not
+ * lock the wallet for a year once the clock is fixed.
+ */
 export async function passwordWaitMs(now = Date.now()): Promise<number> {
-  return Math.max(0, (await read()).until - now);
+  return Math.min(MAX_WAIT_MS, Math.max(0, (await read()).until - now));
 }
 
 /** Count a wrong password; returns the wait it starts. */

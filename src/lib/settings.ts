@@ -26,8 +26,15 @@ export const DEFAULT_SETTINGS: Settings = {
 /** The choices Settings offers. */
 export const AUTO_LOCK_CHOICES = [0, 1, 15, 60];
 
-/** Every index up to this is derived and scanned, so it is bounded. */
-const MAX_RECEIVE_INDEX = 1000;
+/**
+ * Every index up to this is derived and scanned, so it is bounded. New address
+ * and the unlock probe stop here too, so a saved index is never reset on load.
+ */
+export const MAX_RECEIVE_INDEX = 10_000;
+
+export function clampReceiveIndex(index: number): number {
+  return Math.min(index, MAX_RECEIVE_INDEX);
+}
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 

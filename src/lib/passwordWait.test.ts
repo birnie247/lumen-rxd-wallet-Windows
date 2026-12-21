@@ -37,6 +37,12 @@ describe("wrong-password wait", () => {
     expect(await passwordWaitMs(now)).toBe(0);
   });
 
+  it("never waits longer than the 15-minute maximum, whatever is stored", async () => {
+    // A wrong password typed while the clock ran a year fast.
+    stored.set("passwordWait", { failures: 4, until: 5 + 365 * 24 * 3600_000 });
+    expect(await passwordWaitMs(5)).toBe(15 * 60_000);
+  });
+
   it("reads a damaged stored value as no wait rather than failing", async () => {
     stored.set("passwordWait", { failures: "x", until: null });
     expect(await passwordWaitMs(5)).toBe(0);

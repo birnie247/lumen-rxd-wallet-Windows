@@ -36,6 +36,7 @@ import {
 } from "@radiant-core/sdk";
 import { checkAddress } from "./address";
 import { LockableElectrumClient, WalletLockedError } from "./client";
+import { checkServerChain } from "./network";
 import { bodyMatchesTxid } from "./txid";
 
 /** A UTXO tagged with the wallet address it was found under. */
@@ -72,7 +73,7 @@ export interface TokenHolding {
   refDisplay: string;
   /** Wallet address that owns this token output. */
   ownerAddress: string;
-  /** The mint output itself is confirmed. */
+  /** The transaction that holds this token output is confirmed. */
   mintedConfirmed: boolean;
 }
 
@@ -187,8 +188,8 @@ export class WalletService {
   private headerTimeCache = new Map<number, number | undefined>();
   /** Addresses found by the gap-limit walk (both chains); used to classify txs. */
   private _discovered: DerivedKey[] = [];
-  /** A payment whose broadcast failed: it may still have gone out. */
-  private unsettledTxid: string | null = null;
+  /** The server has said it serves this wallet's chain, on the current socket. */
+  private chainChecked = false;
   /** Scripthashes subscribed for live updates, and what to call on a change. */
   private watched = new Set<string>();
   private onChange: (() => void) | null = null;
@@ -202,7 +203,10 @@ export class WalletService {
     this.hd = hd;
     this.network = network;
     this.client = new LockableElectrumClient(endpoint ? { endpoint } : { network });
-    this.client.onReconnect = () => this.resubscribe();
+    this.client.onReconnect = () => {
+      this.chainChecked = false;
+      this.resubscribe();
+    };
     // Derive BOTH the external (receive, change=0) and internal (change, change=1)
     // chains: a standard HD wallet puts change outputs on the internal chain, so
     // those funds must be scanned, subscribed to, and spendable too.
@@ -226,6 +230,13 @@ export class WalletService {
     return MIN_RELAY_FEE_RATE[this.network];
   }
 
+  /** Ask the server which chain it serves, once per socket. */
+  private async ensureChain(): Promise<void> {
+    if (this.chainChecked) return;
+    await checkServerChain(this.client, this.network);
+    this.chainChecked = true;
+  }
+
   /**
    * Full wallet scan across the whole receive chain.
    * Any failed request fails the scan: a missing answer is not an empty
@@ -233,6 +244,7 @@ export class WalletService {
    */
   async scan(): Promise<ScanResult> {
     await this.client.connect();
+    await this.ensureChain();
 
     // 1) Gap-limit discovery across BOTH chains, driven by history (so spent
     //    but previously used addresses are recognised). This is what lets us
@@ -241,9 +253,12 @@ export class WalletService {
     this._discovered = await this.discoverAddresses();
     const ourScripts = new Set(this._discovered.map((k) => p2pkhScript(k.address)));
 
-    // 2) Balances + UTXOs + per-address activity over the displayed/spendable set.
+    // 2) Balances + UTXOs + per-address activity over every address the walk
+    //    found, not only the window up to the receive index: after a restore
+    //    the index is back at 0, and change on a higher address must still
+    //    count and be spendable.
     const per = await Promise.all(
-      this._addresses.map(async (a) => {
+      this._discovered.map(async (a) => {
         const [bal, utxos, history] = await Promise.all([
           this.client.getBalance(a.address),
           this.client.listUnspent(a.address),
@@ -284,7 +299,13 @@ export class WalletService {
     // 4) Tokens, from each known address's token indexes.
     const tokens = await this.scanTokens(this._discovered);
 
-    historyItems.sort((x, y) => y.time - x.time || y.height - x.height);
+    // Unconfirmed first (they have no block time yet), then newest first.
+    historyItems.sort((x, y) => {
+      const xPending = x.height === 0;
+      const yPending = y.height === 0;
+      if (xPending !== yPending) return xPending ? -1 : 1;
+      return y.time - x.time || y.height - x.height;
+    });
     return { confirmed, unconfirmed, utxos, history: historyItems, tokens, perAddress };
   }
 
@@ -332,9 +353,11 @@ export class WalletService {
 
   /**
    * Fetch + parse a raw transaction. Only bytes that hash to the txid are that
-   * transaction: without this check a server could forge the amounts, senders
-   * and tokens of any history row. Only verified bodies are cached; a failed
-   * fetch is tried again on the next scan.
+   * transaction: without this check a server could change the amounts,
+   * senders and tokens of a real transaction in the history. (There is no SPV
+   * here, so a server can still list a transaction that does not exist on the
+   * chain.) Only verified bodies are cached; a failed fetch is tried again on
+   * the next scan.
    */
   private async parseTx(txid: string): Promise<any | null> {
     const cached = this.parsedCache.get(txid);
@@ -361,7 +384,7 @@ export class WalletService {
       const headerHex = await this.client.request<string>("blockchain.block.header", height);
       t = headerTime(headerHex);
     } catch {
-      t = undefined;
+      return undefined; // not cached: the next scan tries again
     }
     this.headerTimeCache.set(height, t);
     return t;
@@ -474,7 +497,8 @@ export class WalletService {
    * Each listed output is read from its own transaction, whose bytes must hash
    * to its txid, and its script must hash back to the index it was listed
    * under: the script, ref and value are the transaction's, not the server's
-   * word, so a server can neither invent a token nor slip in someone else's.
+   * word, so a server cannot alter a real token output or slip in someone
+   * else's. (Without SPV it can still list a transaction that does not exist.)
    */
   private async scanTokens(keys: DerivedKey[]): Promise<TokenHolding[]> {
     const unique = [...new Map(keys.map((k) => [k.address, k])).values()];
@@ -560,6 +584,7 @@ export class WalletService {
     maxAddresses = 200,
   ): Promise<number | null> {
     await this.client.connect();
+    await this.ensureChain();
     const initialStart = this._external.length; // = receiveIndex + 1
     let start = initialStart;
     let highest: number | null = null;
@@ -606,7 +631,7 @@ export class WalletService {
   async subscribe(onChange: () => void): Promise<void> {
     this.onChange = onChange;
     this.watched = new Set(
-      this._addresses.flatMap((a) => [
+      [...this._addresses, ...this._discovered].flatMap((a) => [
         scriptHash(p2pkhScript(a.address)),
         ...tokenScriptHashesFor(a.address).map((t) => t.hash),
       ]),
@@ -800,9 +825,10 @@ export class WalletService {
    * Broadcast a signed payment and return its txid. The server must answer with
    * the txid the wallet computed. The node's "transaction already in block
    * chain" means it is out (the SDK looks for that text without its spaces, so
-   * never matched it). Any other failure leaves the payment unsettled: it may
-   * still have reached the network, so earlierPaymentSent must clear it before
-   * another payment is built, or the next refresh's change could pay twice.
+   * never matched it). Any other failure is thrown: the payment may still have
+   * reached the network, so the caller keeps its txid and asks paymentKnown
+   * before another payment is built, or the next refresh's change could pay
+   * twice.
    */
   async broadcastPayment(plan: { hex: string; txid: string }): Promise<string> {
     let reply: unknown;
@@ -811,43 +837,36 @@ export class WalletService {
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       if (/transaction already in block ?chain/i.test(message)) return plan.txid;
-      this.unsettledTxid = plan.txid;
       throw e;
     }
     // "" is the SDK's own already-in-chain answer.
     if (reply !== "" && String(reply).toLowerCase() !== plan.txid) {
-      this.unsettledTxid = plan.txid;
       throw new Error(
         `The server answered with transaction ${String(reply)}, not ${plan.txid}`,
       );
     }
-    this.unsettledTxid = null;
     return plan.txid;
   }
 
   /**
-   * The txid of an earlier payment whose broadcast failed but which did go out,
-   * or null when there is none or the server has never seen it. Throws when
-   * that cannot be told; the payment then stays unsettled.
+   * Whether a payment whose broadcast failed reached the network: true when
+   * the server has it, false when it has never seen it. Throws when that
+   * cannot be told, and the payment then stays unsettled.
    */
-  async earlierPaymentSent(): Promise<string | null> {
-    const txid = this.unsettledTxid;
-    if (!txid) return null;
+  async paymentKnown(txid: string): Promise<boolean> {
     let raw: unknown;
     try {
       raw = await this.client.request("blockchain.transaction.get", txid);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      if (!/no such mempool or blockchain transaction/i.test(message)) throw e;
-      this.unsettledTxid = null;
-      return null;
+      if (/no such mempool or blockchain transaction/i.test(message)) return false;
+      throw e;
     }
     // Only a server that received it can produce bytes that hash to its txid.
     if (!bodyMatchesTxid(raw, txid)) {
       throw new Error("Your last payment's status is unclear: the server's copy of it does not match");
     }
-    this.unsettledTxid = null;
-    return txid;
+    return true;
   }
 
   dispose(): void {

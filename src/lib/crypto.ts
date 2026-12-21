@@ -58,6 +58,14 @@ export interface VaultPayload {
 
 export const KDF_ITERATIONS = 600_000;
 
+/**
+ * Iteration counts a vault may carry. The count is read back from the file, so
+ * a damaged or edited file could otherwise ask for 1 (no stretching) or 10^12
+ * (unlock hangs or throws).
+ */
+const MIN_ITERATIONS = 100_000;
+const MAX_ITERATIONS = 10_000_000;
+
 async function deriveKey(
   password: string,
   salt: Uint8Array<ArrayBuffer>,
@@ -102,7 +110,10 @@ export async function decryptPayload(
   blob: VaultBlob,
   password: string,
 ): Promise<VaultPayload> {
-  const iterations = blob.iterations || KDF_ITERATIONS;
+  const iterations = blob.iterations ?? KDF_ITERATIONS;
+  if (!Number.isInteger(iterations) || iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS) {
+    throw new Error("The wallet file looks damaged: its key-stretching setting is out of range.");
+  }
   const key = await deriveKey(password, hexToBytes(blob.salt), iterations);
   let plaintext: ArrayBuffer;
   try {

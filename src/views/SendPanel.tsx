@@ -2,15 +2,12 @@
  * Send RXD: recipient (address or WAVE name), amount, then a review of the
  * signed transaction (its exact fee and change) before it is broadcast.
  */
-import { useMemo, useState } from "react";
-import {
-  rxdToPhotons,
-  photonsToRxd,
-  waveResolve,
-} from "@radiant-core/sdk";
+import { useMemo, useRef, useState } from "react";
+import { rxdToPhotons, photonsToRxd } from "@radiant-core/sdk";
 import { useApp, friendly } from "../state/AppContext";
 import type { PaymentPlan } from "../lib/walletService";
 import { checkAddress } from "../lib/address";
+import { lookupWave } from "../lib/wave";
 import { fmtRxd, truncateMiddle } from "../lib/format";
 import {
   Button,
@@ -39,6 +36,9 @@ export function SendPanel() {
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [result, setResult] = useState<{ txid: string; fee: bigint } | null>(null);
+  // What the recipient field holds now: a WAVE answer for an older entry is dropped.
+  const recipientNow = useRef(recipient);
+  recipientNow.current = recipient;
 
   const trimmed = recipient.trim();
   const looksLikeAddress = BASE58.test(trimmed);
@@ -111,18 +111,20 @@ export function SendPanel() {
   }
 
   const doResolve = async () => {
+    const name = trimmed;
     setWaveBusy(true);
     setWaveError(null);
     try {
-      const rec = await waveResolve(trimmed);
-      if (rec.registered && rec.address) {
-        setResolved({ name: trimmed, address: rec.address });
+      const address = await lookupWave(name);
+      if (recipientNow.current.trim() !== name) return; // the field changed meanwhile
+      if (address) {
+        setResolved({ name, address });
       } else {
         setResolved(null);
-        setWaveError(`“${truncateMiddle(trimmed, 24, 12)}” is not a registered WAVE name`);
+        setWaveError(`“${truncateMiddle(name, 24, 12)}” is not a registered WAVE name`);
       }
     } catch (e) {
-      setWaveError(friendly(e));
+      if (recipientNow.current.trim() === name) setWaveError(friendly(e));
     } finally {
       setWaveBusy(false);
     }
