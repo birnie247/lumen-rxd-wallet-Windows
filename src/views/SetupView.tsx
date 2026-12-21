@@ -5,11 +5,13 @@
 import { useMemo, useState } from "react";
 import { HDWallet, RADIANT_COIN_TYPE } from "@radiant-core/sdk";
 import { detectCoinType } from "../lib/coinTypes";
+import { pickCheckPositions, wordsMatch } from "../lib/backupCheck";
+import { useScreenCaptureBlock } from "../lib/screenCapture";
 import { useApp, friendly } from "../state/AppContext";
+import { CapturePending, CaptureWarning, SeedWords } from "../components/SeedWords";
 import {
   Button,
   CheckIcon,
-  CopyButton,
   ErrorNote,
   inputCls,
   PasswordField,
@@ -23,11 +25,18 @@ import {
 } from "../lib/password";
 
 type Mode = "choose" | "create" | "restore";
-type Step = "phrase" | "password";
+type Step = "phrase" | "verify" | "password";
 type CoinMode = "auto" | 512 | 0;
 
 export function SetupView() {
   const [mode, setMode] = useState<Mode>("choose");
+  // Made once and kept for the whole setup: a new phrase on every visit to
+  // Create meant words written down on a first pass stopped matching.
+  const [newMnemonic, setNewMnemonic] = useState<string | null>(null);
+  const pick = (m: Mode) => {
+    if (m === "create" && !newMnemonic) setNewMnemonic(HDWallet.generateMnemonic());
+    setMode(m);
+  };
   return (
     <div className="flex h-full items-center justify-center p-8">
       <div className="w-full max-w-[520px]">
@@ -40,8 +49,10 @@ export function SetupView() {
             A non-custodial wallet for the Radiant (RXD) blockchain
           </p>
         </div>
-        {mode === "choose" && <ChooseMode onPick={setMode} />}
-        {mode === "create" && <CreateFlow onBack={() => setMode("choose")} />}
+        {mode === "choose" && <ChooseMode onPick={pick} />}
+        {mode === "create" && newMnemonic && (
+          <CreateFlow mnemonic={newMnemonic} onBack={() => setMode("choose")} />
+        )}
         {mode === "restore" && <RestoreFlow onBack={() => setMode("choose")} />}
       </div>
     </div>
@@ -199,11 +210,11 @@ function PasswordStep({
     </div>
   );
 }
-function CreateFlow({ onBack }: { onBack: () => void }) {
-  const mnemonic = useMemo(() => HDWallet.generateMnemonic(), []);
+function CreateFlow({ mnemonic, onBack }: { mnemonic: string; onBack: () => void }) {
   const words = mnemonic.split(" ");
   const [confirmed, setConfirmed] = useState(false);
   const [step, setStep] = useState<Step>("phrase");
+  const capture = useScreenCaptureBlock(step !== "password");
 
   if (step === "password") {
     return (
@@ -219,24 +230,19 @@ function CreateFlow({ onBack }: { onBack: () => void }) {
     );
   }
 
+  if (step === "verify") {
+    return (
+      <BackupCheck words={words} onBack={() => setStep("phrase")} onPassed={() => setStep("password")} />
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div className="rounded-2xl border border-line bg-card p-5">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-[15px] font-semibold">Your recovery phrase</h2>
-          <CopyButton text={mnemonic} />
         </div>
-        <div className="grid grid-cols-3 gap-2">
-          {words.map((w, i) => (
-            <div
-              key={i}
-              className="flex items-center gap-2 rounded-lg bg-panel px-2.5 py-1.5 font-mono text-[13px]"
-            >
-              <span className="w-5 shrink-0 text-right text-faint">{i + 1}.</span>
-              {w}
-            </div>
-          ))}
-        </div>
+        <SeedWords words={words} capture={capture} />
         <p className="mt-3 text-[12px] leading-relaxed text-muted">
           Write these 12 words down in order and store them offline. Anyone
           with this phrase controls the funds — the wallet never uploads it.
@@ -258,7 +264,7 @@ function CreateFlow({ onBack }: { onBack: () => void }) {
         <Button variant="ghost" onClick={onBack}>
           Back
         </Button>
-        <Button disabled={!confirmed} onClick={() => setStep("password")}>
+        <Button disabled={!confirmed} onClick={() => setStep("verify")}>
           Continue
         </Button>
       </div>
@@ -269,13 +275,86 @@ function CreateFlow({ onBack }: { onBack: () => void }) {
   );
 }
 
+/**
+ * Asks for three words of the new phrase, at random positions, before the
+ * wallet is saved: a checkbox alone let a wrong or missing backup through.
+ */
+function BackupCheck({
+  words,
+  onBack,
+  onPassed,
+}: {
+  words: string[];
+  onBack: () => void;
+  onPassed: () => void;
+}) {
+  const [positions] = useState(() => pickCheckPositions(words.length));
+  const [answers, setAnswers] = useState<string[]>(() => positions.map(() => ""));
+  const [error, setError] = useState<string | null>(null);
+
+  const check = () => {
+    if (wordsMatch(words, positions, answers)) onPassed();
+    else {
+      setError(
+        "Those words don't match your recovery phrase. Check what you wrote down, or go back to see the phrase again.",
+      );
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-2xl border border-line bg-card p-5">
+        <h2 className="mb-1 text-[15px] font-semibold">Check your backup</h2>
+        <p className="mb-4 text-[12.5px] text-muted">
+          Type these words from the phrase you wrote down.
+        </p>
+        <div className="space-y-3">
+          {positions.map((p, i) => (
+            <label key={p} className="flex items-center gap-3">
+              <span className="w-20 shrink-0 text-[13px] text-muted">Word #{p + 1}</span>
+              <input
+                aria-label={`Word #${p + 1}`}
+                className={`${inputCls} font-mono`}
+                value={answers[i]}
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                onChange={(e) => {
+                  const next = [...answers];
+                  next[i] = e.target.value;
+                  setAnswers(next);
+                  setError(null);
+                }}
+              />
+            </label>
+          ))}
+        </div>
+      </div>
+      {error && <ErrorNote text={error} />}
+      <div className="flex justify-between">
+        <Button variant="ghost" onClick={onBack}>
+          Back
+        </Button>
+        <Button disabled={answers.some((a) => !a.trim())} onClick={check}>
+          Check words
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function RestoreFlow({ onBack }: { onBack: () => void }) {
+  const { settings } = useApp();
   const [phrase, setPhrase] = useState("");
   const [coinMode, setCoinMode] = useState<CoinMode>("auto");
   const [detecting, setDetecting] = useState(false);
   const [detected, setDetected] = useState<number | null>(null);
+  const [activityFound, setActivityFound] = useState<boolean | null>(null);
   const [step, setStep] = useState<Step>("phrase");
   const [error, setError] = useState<string | null>(null);
+  // The phrase is typed in full here: keep it out of screen capture too, and
+  // draw the box (which may hold a phrase on coming back) only once blocked.
+  const capture = useScreenCaptureBlock(step === "phrase");
 
   const normalized = phrase.trim().toLowerCase().replace(/\s+/g, " ");
   const manualCoinType = coinMode === "auto" ? RADIANT_COIN_TYPE : coinMode;
@@ -295,6 +374,7 @@ function RestoreFlow({ onBack }: { onBack: () => void }) {
   const chooseMode = (m: CoinMode) => {
     setCoinMode(m);
     setDetected(null);
+    setActivityFound(null);
     setError(null);
   };
 
@@ -306,8 +386,14 @@ function RestoreFlow({ onBack }: { onBack: () => void }) {
     }
     setDetecting(true);
     try {
-      const res = await detectCoinType(normalized);
+      // On the wallet's own server, the custom one when set.
+      const res = await detectCoinType(
+        normalized,
+        settings?.network ?? "mainnet",
+        settings?.customEndpoint || undefined,
+      );
       setDetected(res.coinType);
+      setActivityFound(res.found);
       setStep("password");
     } catch (e) {
       setError(friendly(e));
@@ -322,6 +408,8 @@ function RestoreFlow({ onBack }: { onBack: () => void }) {
         <h2 className="mb-4 text-[15px] font-semibold">Set a password</h2>
         {detected !== null && (
           <p className="mb-3 text-[12px] text-muted">
+            {activityFound === false &&
+              "No activity was found for coin type 512 or 0, so this restores with 512. If the wallet then looks empty, erase it and restore with the other coin type. "}
             Restoring with coin type {detected} —{" "}
             <span className="font-mono">m/44′/{detected}′/0′/…</span>
           </p>
@@ -350,20 +438,30 @@ function RestoreFlow({ onBack }: { onBack: () => void }) {
     <div className="space-y-4">
       <div className="rounded-2xl border border-line bg-card p-5">
         <h2 className="mb-3 text-[15px] font-semibold">Recovery phrase</h2>
-        <textarea
-          className={`${inputCls} min-h-[92px] resize-y font-mono text-[13px] leading-relaxed`}
-          placeholder="Enter your 12 words separated by spaces…"
-          value={phrase}
-          onChange={(e) => {
-            setPhrase(e.target.value);
-            setError(null);
-          }}
-          autoFocus
-        />
-        {normalized.length > 0 && !valid && (
-          <p className="mt-2 text-[12.5px] text-bad">
-            That doesn't look like a valid 12-word BIP-39 phrase.
-          </p>
+        {capture === "pending" ? (
+          <CapturePending />
+        ) : (
+          <>
+            <textarea
+              className={`${inputCls} min-h-[92px] resize-y font-mono text-[13px] leading-relaxed`}
+              placeholder="Enter your 12 words separated by spaces…"
+              spellCheck={false}
+              autoComplete="off"
+              autoCapitalize="off"
+              value={phrase}
+              onChange={(e) => {
+                setPhrase(e.target.value);
+                setError(null);
+              }}
+              autoFocus
+            />
+            {normalized.length > 0 && !valid && (
+              <p className="mt-2 text-[12.5px] text-bad">
+                That doesn't look like a valid 12-word BIP-39 phrase.
+              </p>
+            )}
+            <CaptureWarning capture={capture} />
+          </>
         )}
       </div>
 

@@ -4,17 +4,27 @@ import { useApp, friendly } from "../state/AppContext";
 import { Button, ErrorNote, Field, inputCls, RadiantMark, ShieldIcon } from "../components/ui";
 
 export function UnlockView() {
-  const { unlock, erase } = useApp();
+  const { unlock, erase, passwordWaitMs } = useApp();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmErase, setConfirmErase] = useState(false);
 
-  // NIST SP 800-63B §5.1.1.2 — limit failed authentication attempts.
-  const [failures, setFailures] = useState(0);
+  // NIST SP 800-63B §5.1.1.2 — limit failed authentication attempts. The wait
+  // is stored with the wallet (see passwordWait.ts), so it survives a restart;
+  // this screen only shows its countdown.
   const [lockedUntil, setLockedUntil] = useState(0);
   const [, forceTick] = useState(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const showStoredWait = async () => {
+    const ms = await passwordWaitMs();
+    if (ms > 0) setLockedUntil(Date.now() + ms);
+  };
+
+  useEffect(() => {
+    void showStoredWait();
+  }, []);
 
   useEffect(() => {
     if (!lockedUntil) return;
@@ -29,16 +39,6 @@ export function UnlockView() {
   const locked = waitMs > 0;
   const waitSeconds = Math.ceil(waitMs / 1000);
 
-  const registerFailure = () => {
-    const next = failures + 1;
-    setFailures(next);
-    // First two attempts are free; afterwards back off 5s, 10s, 20s … (max 5 min).
-    if (next >= 3) {
-      const delaySeconds = Math.min(300, 5 * 2 ** (next - 3));
-      setLockedUntil(Date.now() + delaySeconds * 1000);
-    }
-  };
-
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (locked) return;
@@ -46,13 +46,9 @@ export function UnlockView() {
     setError(null);
     try {
       await unlock(password);
-      setFailures(0);
     } catch (err) {
-      const message = friendly(err);
-      if (message.toLowerCase().includes("incorrect password")) {
-        registerFailure();
-      }
-      setError(message);
+      setError(friendly(err));
+      await showStoredWait();
     } finally {
       setBusy(false);
     }

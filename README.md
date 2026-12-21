@@ -47,14 +47,15 @@ down with a strict CSP.
 - Live balances and history per address via ElectrumX subscriptions
 - History survives mempool/unconfirmed transactions and server quirks
   (see [Implementation notes](#implementation-notes))
-- Glyph **FT/NFT discovery** and token transfers (commit/reveal)
+- Glyph **FT/NFT discovery** and token transfers, reviewed before they are sent
 - Deep links to [rxdexplorer.com](https://rxdexplorer.com) for every
   transaction and address
 
 **Platform**
 - macOS (`.app` / `.dmg`, full multi-size `.icns`) and Windows
   (NSIS/MSI installers + portable `.exe`)
-- Mainnet/testnet switch, plus a custom ElectrumX endpoint
+- Mainnet/testnet switch, plus a custom ElectrumX endpoint (testnet needs your
+  own testnet server: the default server is on mainnet)
 
 ---
 
@@ -215,8 +216,21 @@ Properties:
   password fails GCM authentication.
 - Signing uses derived WIF keys in-process; nothing is sent to any server
   except the signed transaction when you broadcast.
-- Webview CSP: `default-src 'self'`, `script-src 'self'`, no remote code;
-  network access limited to the ElectrumX/WAVE endpoints you configure.
+- Webview CSP: `default-src 'self'`, `script-src 'self'`, no remote code.
+  Connections are limited to `wss://` servers, `ws://` on this computer and
+  `https://radiantcore.org` (WAVE names); navigation away from the app is
+  refused.
+- Every server is asked which chain it serves (its genesis block) before it
+  is used, so a testnet server can never show coins as RXD, nor a mainnet
+  server show real RXD in testnet mode.
+- Every transaction body read from a server must hash to its txid before its
+  amounts, sender or tokens are used. There is no SPV, so a server can still
+  list a transaction that does not exist; balances are the server's word.
+- While a recovery phrase is shown or typed, the window is hidden from screen
+  capture (Windows: `WDA_EXCLUDEFROMCAPTURE`; macOS: `NSWindowSharingNone`,
+  which recent macOS screen-capture tools can ignore), and the phrase cannot be
+  selected or copied. A new wallet is saved only after three of its words are
+  typed back.
 
 ### Password policy (NIST SP 800-63B §5.1.1)
 
@@ -230,7 +244,7 @@ UI path can bypass it:
 | No composition rules | none enforced — guidance only |
 | Blocklist of common/breached/expected secrets | ~90 entry local list + app/coin vocabulary, repeated characters, simple sequences & keyboard walks |
 | Offer guidance, allow paste | live checklist and suggestions; paste and password managers work normally |
-| Limit failed attempts (§5.1.1.2) | unlock backs off after 3 failures (5s, 10s, 20s … capped at 5 min) |
+| Limit failed attempts (§5.1.1.2) | three free tries, then 30 s doubling to 15 min; stored with the wallet, so restarting does not reset it; covers unlock, reveal phrase and change password |
 | Adequate KDF work factor | PBKDF2-SHA256 @ 600,000 iterations, unique salt, AES-256-GCM |
 
 Vaults created by older builds keep working: each vault stores the iteration
@@ -267,9 +281,11 @@ Radiant's ecosystem has a few sharp edges that this wallet handles explicitly:
   the full details on a later scan once the transaction is mineable/indexed.
 - **Unconfirmed transactions return `null`** from `transaction.get`, so the
   history view never silently loses a pending payment.
-- **Token UTXOs are keyed by `scriptHash(zeroRefs(script))`**, so Glyph
-  balances are discovered from history outputs and verified live with a
-  per-token `listUnspent` check; they are excluded from RXD funding.
+- **Token UTXOs are keyed by `scriptHash(zeroRefs(script))`**, so each
+  address has one NFT and one FT index to ask, whatever the token; that finds
+  tokens sent to a fresh address too. Each listed output is read from its own
+  transaction (whose bytes must hash to its txid), and token outputs are never
+  used as RXD funding. Transfers sign every input with its own key.
 - **Restores probe extra addresses**: on unlock the wallet runs a gap-limit
   discovery scan across the receive and change chains and extends them if it
   finds activity — a restore can never hide funds on a previously used address.
@@ -323,9 +339,9 @@ with a **Developer ID** certificate and **notarize** in CI — see
 - No RBF/CPFP controls; the fee follows the network floor
 - Builds are unsigned (macOS: ad-hoc; Windows: SmartScreen warning) —
   add signing identities before distributing
-- No automated test suite yet; the crypto/network stack is validated with
-  manual scripts against mainnet (`buildRxdTransfer` signature verification,
-  ElectrumX round-trips, WAVE resolution)
+- Automated tests: `npm test` (Vitest) covers payments, tokens, scanning,
+  live updates, locking and the setup and unlock screens; they run offline
+  against stubbed servers
 
 ## Credits
 

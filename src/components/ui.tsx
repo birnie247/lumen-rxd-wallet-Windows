@@ -210,24 +210,34 @@ export function PasswordField({
   );
 }
 
+/**
+ * Dialog. While `busy` (a payment or other action is running) it cannot be
+ * dismissed: closing it would hide an action that still completes, and a
+ * payment would go out after the user thought they had cancelled it.
+ */
 export function Modal({
   title,
   onClose,
   children,
   width = 460,
+  busy = false,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   width?: number;
+  busy?: boolean;
 }) {
+  const close = () => {
+    if (!busy) onClose();
+  };
   useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const h = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [onClose]);
+  }, [onClose, busy]);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={close}>
       <div
         className="max-h-[85vh] w-full overflow-y-auto rounded-2xl border border-line bg-card p-6 shadow-2xl"
         style={{ maxWidth: width }}
@@ -235,7 +245,7 @@ export function Modal({
       >
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-[15px] font-semibold">{title}</h3>
-          <button onClick={onClose} className="rounded-md p-1 text-muted hover:bg-card2 hover:text-text" aria-label="Close">
+          <button onClick={close} disabled={busy} className="rounded-md p-1 text-muted hover:bg-card2 hover:text-text disabled:opacity-40" aria-label="Close">
             <XIcon />
           </button>
         </div>

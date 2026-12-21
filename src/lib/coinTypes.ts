@@ -9,6 +9,7 @@ import {
   RADIANT_COIN_TYPE,
   type NetworkName,
 } from "@radiant-core/sdk";
+import { checkServerChain } from "./network";
 
 /** Coin types we can restore, most-likely first (used for tie-breaking). */
 export const CANDIDATE_COIN_TYPES = [RADIANT_COIN_TYPE, 0] as const;
@@ -24,48 +25,58 @@ export interface CoinTypeDetection {
 
 const SCAN_DEPTH = 20; // addresses per chain, per coin type
 
-/** Count how many addresses (across both chains) have any history. */
-async function scoreChain(client: ElectrumClient, hd: HDWallet): Promise<number> {
+/**
+ * Count how many addresses (across both chains) have any history. A failed
+ * lookup fails the detection: read as "no history", it could pick the wrong
+ * coin type and restore an empty-looking wallet.
+ */
+async function scoreChain(client: Pick<ElectrumClient, "getHistory">, hd: HDWallet): Promise<number> {
   let used = 0;
   for (const change of [0, 1]) {
     const keys = hd.deriveRange(0, SCAN_DEPTH, change);
-    const histories = await Promise.allSettled(
-      keys.map((k) => client.getHistory(k.address)),
-    );
-    for (const r of histories) {
-      if (r.status === "fulfilled" && (r.value as unknown[]).length > 0) used++;
-    }
+    const histories = await Promise.all(keys.map((k) => client.getHistory(k.address)));
+    used += histories.filter((h) => (h as unknown[]).length > 0).length;
   }
   return used;
 }
 
 /**
- * Try each candidate coin type and pick the one with the most on-chain
- * activity, so a seed's real derivation is found regardless of which wallet
- * created it. Falls back to Radiant 512 when nothing is found.
+ * Try each candidate coin type on `client` and pick the one with the most
+ * on-chain activity, so a seed's real derivation is found regardless of which
+ * wallet created it. Falls back to Radiant 512 when nothing is found.
  */
+export async function detectCoinTypeWith(
+  client: Pick<ElectrumClient, "getHistory" | "request">,
+  mnemonic: string,
+  network: NetworkName,
+): Promise<CoinTypeDetection> {
+  await checkServerChain(client, network);
+  const scores: Record<number, number> = {};
+  let best: number = RADIANT_COIN_TYPE;
+  let bestScore = -1;
+  for (const ct of CANDIDATE_COIN_TYPES) {
+    const hd = HDWallet.fromMnemonic(mnemonic, { network, coinType: ct });
+    const score = await scoreChain(client, hd);
+    scores[ct] = score;
+    if (score > bestScore) {
+      bestScore = score;
+      best = ct;
+    }
+  }
+  return { coinType: best, found: bestScore > 0, scores };
+}
+
+/** detectCoinTypeWith on the wallet's own server (the custom one when set). */
 export async function detectCoinType(
   mnemonic: string,
   network: NetworkName = "mainnet",
   endpoint?: string,
 ): Promise<CoinTypeDetection> {
-  const client = new ElectrumClient(endpoint ? { endpoint } : { network });
+  const client = new ElectrumClient({ ...(endpoint ? { endpoint } : { network }), reconnect: false });
   await client.connect();
   try {
-    const scores: Record<number, number> = {};
-    let best: number = RADIANT_COIN_TYPE;
-    let bestScore = -1;
-    for (const ct of CANDIDATE_COIN_TYPES) {
-      const hd = HDWallet.fromMnemonic(mnemonic, { network, coinType: ct });
-      const score = await scoreChain(client, hd);
-      scores[ct] = score;
-      if (score > bestScore) {
-        bestScore = score;
-        best = ct;
-      }
-    }
-    return { coinType: best, found: bestScore > 0, scores };
+    return await detectCoinTypeWith(client, mnemonic, network);
   } finally {
-    await client.close();
+    client.close();
   }
 }

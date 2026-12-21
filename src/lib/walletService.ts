@@ -8,32 +8,36 @@
  *  - Live updates via ElectrumX scripthash subscriptions (debounced rescan)
  *  - Send RXD (ref-safe funding across all wallet addresses, change back to
  *    the current receive address, per-input WIF signing via buildTx)
- *  - Glyph token transfer (FT/NFT) via the SDK commit/reveal flow
+ *  - Glyph token transfer (FT/NFT), each input signed with its own key
  *
  * This service is stateless between scans: the caller passes the current
  * ScanResult's UTXO pool back into send/transfer.
  */
 import {
-  ElectrumClient,
   HDWallet,
   selectRxdFunding,
   buildTx,
-  transferToken,
   p2pkhScript,
-  isTokenBearing,
+  ftScript,
+  nftScript,
   parseFtScript,
   parseNftScript,
-  tokenScriptKind,
   scriptHash,
   zeroRefs,
   unpackRef,
   radiantjs,
   estimateFee,
+  filterFundingCandidates,
+  DUST_LIMIT,
   MIN_RELAY_FEE_RATE,
   type DerivedKey,
   type NetworkName,
   type Utxo,
 } from "@radiant-core/sdk";
+import { checkAddress } from "./address";
+import { LockableElectrumClient, WalletLockedError } from "./client";
+import { checkServerChain } from "./network";
+import { bodyMatchesTxid } from "./txid";
 
 /** A UTXO tagged with the wallet address it was found under. */
 export interface TaggedUtxo extends Utxo {
@@ -69,8 +73,31 @@ export interface TokenHolding {
   refDisplay: string;
   /** Wallet address that owns this token output. */
   ownerAddress: string;
-  /** The mint output itself is confirmed. */
+  /** The transaction that holds this token output is confirmed. */
   mintedConfirmed: boolean;
+}
+
+/** A signed payment, described from its own bytes for the review sheet. */
+export interface PaymentPlan {
+  hex: string;
+  txid: string;
+  to: string;
+  amount: bigint;
+  /** Inputs minus outputs of the signed transaction. */
+  fee: bigint;
+  /** What the transaction pays back to this wallet (0 for Max). */
+  change: bigint;
+  outputs: { address: string | null; value: bigint; own: boolean }[];
+}
+
+/** A signed token transfer, for the review sheet. */
+export interface TokenTransferPlan {
+  hex: string;
+  txid: string;
+  to: string;
+  /** Inputs minus outputs of the signed transaction. */
+  fee: bigint;
+  token: TokenHolding;
 }
 
 export interface PerAddress {
@@ -97,6 +124,44 @@ const HARD_ADDRESS_CAP = 400;
 /** Cap how many transactions we describe in detail (mempool spam can be huge). */
 const HISTORY_LIMIT = 200;
 
+/** 36 zero bytes: the wildcard ref ElectrumX indexes token scripts under. */
+const ZERO_REF = "00".repeat(36);
+
+/**
+ * The scripthashes under which ElectrumX indexes an address's Glyph token
+ * outputs: the NFT and FT scripts with their ref zeroed. They do not depend on
+ * the token, so they find any token sent to the address, including to a fresh
+ * address with no RXD history.
+ */
+export function tokenScriptHashesFor(address: string): { kind: "nft" | "ft"; hash: string }[] {
+  return (["nft", "ft"] as const).map((kind) => ({
+    kind,
+    hash: scriptHash(
+      zeroRefs(kind === "nft" ? nftScript(address, ZERO_REF) : ftScript(address, ZERO_REF)),
+    ),
+  }));
+}
+
+/** Run `fn` over `items`, at most `limit` at a time, stopping at the first failure. */
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  let failed = false;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!failed && next < items.length) {
+      const i = next++;
+      try {
+        out[i] = await fn(items[i]);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
 /** Read the block timestamp (unix seconds) out of an 80-byte header hex string. */
 function headerTime(headerHex: string): number | undefined {
   if (!headerHex || headerHex.length < 144) return undefined;
@@ -109,7 +174,7 @@ function headerTime(headerHex: string): number | undefined {
 }
 
 export class WalletService {
-  readonly client: ElectrumClient;
+  readonly client: LockableElectrumClient;
   readonly hd: HDWallet;
   readonly network: NetworkName;
   private _external: DerivedKey[];
@@ -118,10 +183,16 @@ export class WalletService {
   private connectionListener: ((connected: boolean) => void) | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private rescanTimer: ReturnType<typeof setTimeout> | null = null;
-  private parsedCache = new Map<string, unknown>(); // txid -> radiantjs.Transaction | null
+  /** txid -> parsed radiantjs.Transaction, only once its bytes hashed to the txid. */
+  private parsedCache = new Map<string, any>();
   private headerTimeCache = new Map<number, number | undefined>();
   /** Addresses found by the gap-limit walk (both chains); used to classify txs. */
   private _discovered: DerivedKey[] = [];
+  /** The server has said it serves this wallet's chain, on the current socket. */
+  private chainChecked = false;
+  /** Scripthashes subscribed for live updates, and what to call on a change. */
+  private watched = new Set<string>();
+  private onChange: (() => void) | null = null;
 
   constructor(
     hd: HDWallet,
@@ -131,7 +202,11 @@ export class WalletService {
   ) {
     this.hd = hd;
     this.network = network;
-    this.client = new ElectrumClient(endpoint ? { endpoint } : { network });
+    this.client = new LockableElectrumClient(endpoint ? { endpoint } : { network });
+    this.client.onReconnect = () => {
+      this.chainChecked = false;
+      this.resubscribe();
+    };
     // Derive BOTH the external (receive, change=0) and internal (change, change=1)
     // chains: a standard HD wallet puts change outputs on the internal chain, so
     // those funds must be scanned, subscribed to, and spendable too.
@@ -155,13 +230,21 @@ export class WalletService {
     return MIN_RELAY_FEE_RATE[this.network];
   }
 
+  /** Ask the server which chain it serves, once per socket. */
+  private async ensureChain(): Promise<void> {
+    if (this.chainChecked) return;
+    await checkServerChain(this.client, this.network);
+    this.chainChecked = true;
+  }
+
   /**
    * Full wallet scan across the whole receive chain.
-   * Token-bearing outputs are discovered from history and checked for
-   * liveness via their zero-ref scripthash.
+   * Any failed request fails the scan: a missing answer is not an empty
+   * address, and the caller keeps showing the previous scan.
    */
   async scan(): Promise<ScanResult> {
     await this.client.connect();
+    await this.ensureChain();
 
     // 1) Gap-limit discovery across BOTH chains, driven by history (so spent
     //    but previously used addresses are recognised). This is what lets us
@@ -170,9 +253,12 @@ export class WalletService {
     this._discovered = await this.discoverAddresses();
     const ourScripts = new Set(this._discovered.map((k) => p2pkhScript(k.address)));
 
-    // 2) Balances + UTXOs + per-address activity over the displayed/spendable set.
-    const per = await Promise.allSettled(
-      this._addresses.map(async (a) => {
+    // 2) Balances + UTXOs + per-address activity over every address the walk
+    //    found, not only the window up to the receive index: after a restore
+    //    the index is back at 0, and change on a higher address must still
+    //    count and be spendable.
+    const per = await Promise.all(
+      this._discovered.map(async (a) => {
         const [bal, utxos, history] = await Promise.all([
           this.client.getBalance(a.address),
           this.client.listUnspent(a.address),
@@ -188,9 +274,7 @@ export class WalletService {
     const perAddress: Record<string, PerAddress> = {};
     const heights = new Map<string, number>(); // txid -> best (highest) height
 
-    for (const r of per) {
-      if (r.status !== "fulfilled") continue;
-      const { a, bal, utxos: us, history } = r.value;
+    for (const { a, bal, utxos: us, history } of per) {
       confirmed += bal.confirmed;
       unconfirmed += bal.unconfirmed;
       for (const u of us) utxos.push({ ...u, address: a.address });
@@ -201,25 +285,42 @@ export class WalletService {
         txCount: hs.length,
       };
       for (const h of hs) {
+        // ElectrumX reports an unconfirmed transaction at height 0, or -1 when
+        // one of its parents is unconfirmed too. Both are mempool.
+        const height = h.height > 0 ? h.height : 0;
         const prev = heights.get(h.tx_hash);
-        if (prev === undefined || h.height > prev) heights.set(h.tx_hash, h.height);
+        if (prev === undefined || height > prev) heights.set(h.tx_hash, height);
       }
     }
 
     // 3) History from raw hex + prevout resolution (correct signed net, fee
-    //    included) and token discovery from the same parsed outputs.
-    const tokenCandidates = new Map<string, TokenHolding>();
-    const historyItems = await this.buildHistory(heights, ourScripts, tokenCandidates);
-    const tokens = await this.filterLiveTokens(tokenCandidates);
+    //    included).
+    const historyItems = await this.buildHistory(heights, ourScripts);
+    // 4) Tokens, from each known address's token indexes.
+    const tokens = await this.scanTokens(this._discovered);
 
-    historyItems.sort((x, y) => y.time - x.time || y.height - x.height);
+    // Unconfirmed first (they have no block time yet), then newest first.
+    historyItems.sort((x, y) => {
+      const xPending = x.height === 0;
+      const yPending = y.height === 0;
+      if (xPending !== yPending) return xPending ? -1 : 1;
+      return y.time - x.time || y.height - x.height;
+    });
     return { confirmed, unconfirmed, utxos, history: historyItems, tokens, perAddress };
+  }
+
+  /** An address is used when its RXD script or either token script has history. */
+  private async isUsed(address: string): Promise<boolean> {
+    const keys = [address, ...tokenScriptHashesFor(address).map((t) => t.hash)];
+    const lists = await Promise.all(keys.map((k) => this.client.getHistory(k)));
+    return lists.some((l) => (l as unknown[]).length > 0);
   }
 
   /**
    * Walk one BIP44 chain in batches of GAP_LIMIT, using address *history* (not
    * balance) to decide "used", until GAP_LIMIT consecutive unused addresses are
    * seen. Includes spent-but-used addresses so their inputs are recognised.
+   * A failed request fails the walk: "no answer" is not "unused".
    */
   private async discoverAddresses(): Promise<DerivedKey[]> {
     const out: DerivedKey[] = [];
@@ -228,13 +329,9 @@ export class WalletService {
       let lastUsed = -1;
       while (start < HARD_ADDRESS_CAP) {
         const batch = this.hd.deriveRange(start, GAP_LIMIT, change);
-        const histories = await Promise.allSettled(
-          batch.map((k) => this.client.getHistory(k.address)),
-        );
+        const used = await Promise.all(batch.map((k) => this.isUsed(k.address)));
         batch.forEach((key, i) => {
-          const r = histories[i];
-          const used = r.status === "fulfilled" && (r.value as unknown[]).length > 0;
-          if (used) {
+          if (used[i]) {
             out.push(key);
             if (key.index > lastUsed) lastUsed = key.index;
           }
@@ -254,22 +351,28 @@ export class WalletService {
     return out;
   }
 
-  /** Fetch + parse a raw transaction hex, cached. */
+  /**
+   * Fetch + parse a raw transaction. Only bytes that hash to the txid are that
+   * transaction: without this check a server could change the amounts,
+   * senders and tokens of a real transaction in the history. (There is no SPV
+   * here, so a server can still list a transaction that does not exist on the
+   * chain.) Only verified bodies are cached; a failed fetch is tried again on
+   * the next scan.
+   */
   private async parseTx(txid: string): Promise<any | null> {
-    if (this.parsedCache.has(txid)) return this.parsedCache.get(txid);
+    const cached = this.parsedCache.get(txid);
+    if (cached) return cached;
+    let raw: unknown;
     try {
-      const hex = await this.client.getTransaction(txid);
-      if (typeof hex !== "string") {
-        this.parsedCache.set(txid, null);
-        return null;
-      }
-      const parsed = new radiantjs.Transaction(hex);
-      this.parsedCache.set(txid, parsed);
-      return parsed;
-    } catch {
-      this.parsedCache.set(txid, null);
+      raw = await this.client.getTransaction(txid);
+    } catch (e) {
+      if (e instanceof WalletLockedError) throw e;
       return null;
     }
+    if (!bodyMatchesTxid(raw, txid)) return null;
+    const parsed = new radiantjs.Transaction(raw);
+    this.parsedCache.set(txid, parsed);
+    return parsed;
   }
 
   /** Block timestamp for a height (0 = mempool → unknown). */
@@ -281,7 +384,7 @@ export class WalletService {
       const headerHex = await this.client.request<string>("blockchain.block.header", height);
       t = headerTime(headerHex);
     } catch {
-      t = undefined;
+      return undefined; // not cached: the next scan tries again
     }
     this.headerTimeCache.set(height, t);
     return t;
@@ -305,7 +408,6 @@ export class WalletService {
   private async buildHistory(
     heights: Map<string, number>,
     ourScripts: Set<string>,
-    tokenCandidates: Map<string, TokenHolding>,
   ): Promise<HistoryItem[]> {
     const items: HistoryItem[] = [];
     const queue = [...heights.entries()]
@@ -379,8 +481,8 @@ export class WalletService {
 
             const time = (await this.resolveTime(height)) ?? 0;
             items.push({ txid, height, time, direction, net, fee, counterparty });
-            this.extractTokensFromParsed(tx, txid, height, tokenCandidates);
-          } catch {
+          } catch (e) {
+            if (e instanceof WalletLockedError) throw e;
             // Never fail the whole scan for one tx.
           }
         }
@@ -388,6 +490,46 @@ export class WalletService {
     );
     await Promise.all(workers);
     return items;
+  }
+
+  /**
+   * Token outputs owned by `keys`, from each address's two token indexes.
+   * Each listed output is read from its own transaction, whose bytes must hash
+   * to its txid, and its script must hash back to the index it was listed
+   * under: the script, ref and value are the transaction's, not the server's
+   * word, so a server cannot alter a real token output or slip in someone
+   * else's. (Without SPV it can still list a transaction that does not exist.)
+   */
+  private async scanTokens(keys: DerivedKey[]): Promise<TokenHolding[]> {
+    const unique = [...new Map(keys.map((k) => [k.address, k])).values()];
+    const queries = unique.flatMap((key) =>
+      tokenScriptHashesFor(key.address).map((t) => ({ key, ...t })),
+    );
+    const listed = await mapLimit(queries, FETCH_CONCURRENCY, async (q) =>
+      (await this.client.listUnspent(q.hash)).map((row) => ({ q, row })),
+    );
+    const read = await mapLimit(listed.flat(), FETCH_CONCURRENCY, async ({ q, row }) => {
+      const tx = await this.parseTx(row.txid);
+      const out = tx?.outputs?.[row.vout];
+      if (!out) return null;
+      const script: string = out.script?.toHex?.() ?? "";
+      if (!script || scriptHash(zeroRefs(script)) !== q.hash) return null;
+      const { ref } = q.kind === "nft" ? parseNftScript(script) : parseFtScript(script);
+      if (!ref) return null;
+      const { txid: refTxid, vout: refVout } = unpackRef(ref);
+      const holding: TokenHolding = {
+        txid: row.txid,
+        vout: row.vout,
+        value: BigInt(out.satoshis ?? 0),
+        script,
+        kind: q.kind,
+        refDisplay: `${refTxid}:${refVout}`,
+        ownerAddress: q.key.address,
+        mintedConfirmed: (row.height ?? 0) > 0,
+      };
+      return holding;
+    });
+    return read.filter((t): t is TokenHolding => t !== null);
   }
 
   get connected(): boolean {
@@ -434,13 +576,15 @@ export class WalletService {
    * A restored/reinstalled wallet resets its receiveIndex, so funds sent to
    * higher receive addresses in a previous install would otherwise be
    * invisible; this re-discovers them (and, unlike a fixed N-index probe,
-   * finds addresses sitting in unused gaps).
+   * finds addresses sitting in unused gaps). A failed request rejects rather
+   * than reading as "inactive".
    */
   async probeForUsedAddresses(
     gapLimit = 20,
     maxAddresses = 200,
   ): Promise<number | null> {
     await this.client.connect();
+    await this.ensureChain();
     const initialStart = this._external.length; // = receiveIndex + 1
     let start = initialStart;
     let highest: number | null = null;
@@ -451,23 +595,20 @@ export class WalletService {
         ...this.hd.deriveRange(start, count, 0),
         ...this.hd.deriveRange(start, count, 1),
       ];
-      const found = await Promise.allSettled(
+      const found = await Promise.all(
         candidates.map(async (a) => {
-          const [bal, history] = await Promise.all([
+          const [bal, used] = await Promise.all([
             this.client.getBalance(a.address),
-            this.client.getHistory(a.address),
+            this.isUsed(a.address),
           ]);
-          const active =
-            bal.confirmed > 0n || bal.unconfirmed > 0n || history.length > 0;
+          const active = bal.confirmed > 0n || bal.unconfirmed > 0n || used;
           return active ? a.index : null;
         }),
       );
       let activeInWindow: number | null = null;
-      for (const r of found) {
-        if (r.status === "fulfilled" && r.value !== null) {
-          if (activeInWindow === null || r.value > activeInWindow) {
-            activeInWindow = r.value;
-          }
+      for (const index of found) {
+        if (index !== null && (activeInWindow === null || index > activeInWindow)) {
+          activeInWindow = index;
         }
       }
       if (activeInWindow === null) break; // full empty window = gap limit reached
@@ -483,161 +624,249 @@ export class WalletService {
   }
 
   /**
-   * Discover token outputs from a parsed raw transaction: FT/NFT covenant
-   * scripts whose owner P2PKH is one of our discovered addresses.
+   * Watch every address's RXD and token scripthashes, and call `onChange`
+   * (debounced) whenever one changes. Subscriptions are renewed each time the
+   * client reconnects, since a new socket starts with none.
    */
-  private extractTokensFromParsed(
-    tx: any,
-    txid: string,
-    height: number,
-    candidates: Map<string, TokenHolding>,
-  ): void {
-    (tx.outputs ?? []).forEach((o: any, i: number) => {
-      const hex = o.script?.toHex?.() ?? "";
-      if (!hex || !isTokenBearing(hex)) return;
-      const kind = tokenScriptKind(hex);
-      if (!kind) return;
-      const parsed = kind === "ft" ? parseFtScript(hex) : parseNftScript(hex);
-      const ownerHash = parsed?.addressHash;
-      if (!ownerHash) return;
-      const ownerP2pkh = `76a914${ownerHash}88ac`;
-      const ownerKey = this._discovered.find((k) => p2pkhScript(k.address) === ownerP2pkh);
-      if (!ownerKey) return;
-      const ref = parsed.ref ?? "";
-      let refDisplay = `${txid}:${i}`;
-      if (ref) {
-        const { txid: rtx, vout: rvout } = unpackRef(ref);
-        refDisplay = `${rtx}:${rvout}`;
-      }
-      candidates.set(`${txid}:${i}`, {
-        txid,
-        vout: i,
-        value: BigInt(o.satoshis ?? 0),
-        script: hex,
-        kind,
-        refDisplay,
-        ownerAddress: ownerKey.address,
-        mintedConfirmed: height > 0,
-      });
-    });
+  async subscribe(onChange: () => void): Promise<void> {
+    this.onChange = onChange;
+    this.watched = new Set(
+      [...this._addresses, ...this._discovered].flatMap((a) => [
+        scriptHash(p2pkhScript(a.address)),
+        ...tokenScriptHashesFor(a.address).map((t) => t.hash),
+      ]),
+    );
+    this.client.routeScripthashUpdates(this.watched, () => this.scheduleRescan());
+    await this.subscribeAll();
   }
 
+  private async subscribeAll(): Promise<void> {
+    await Promise.all(
+      [...this.watched].map((hash) =>
+        this.client.request("blockchain.scripthash.subscribe", hash).catch(() => {
+          /* a refused subscription is not fatal; Refresh still works */
+        }),
+      ),
+    );
+  }
 
-  /**
-   * Keep only tokens still unspent. The indexer keys token UTXOs under
-   * scriptHash(zeroRefs(script)), so a per-token listUnspent check is exact.
-   */
-  private async filterLiveTokens(
-    candidates: Map<string, TokenHolding>,
-  ): Promise<TokenHolding[]> {
-    const out: TokenHolding[] = [];
-    const seenScripts = new Set<string>();
-    for (const t of candidates.values()) {
-      if (seenScripts.has(t.script)) continue;
-      seenScripts.add(t.script);
-      try {
-        const sh = scriptHash(zeroRefs(t.script));
-        const unspent = await this.client.listUnspent(sh);
-        if (unspent.length > 0) out.push(t);
-      } catch {
-        // Some server versions may not index covenant scripthashes; skip.
-      }
-    }
-    return out;
+  /** After a reconnect: subscribe again, and catch up on anything missed. */
+  private resubscribe(): void {
+    if (!this.onChange || this.watched.size === 0) return;
+    void this.subscribeAll();
+    this.scheduleRescan();
+  }
+
+  private scheduleRescan(): void {
+    if (this.rescanTimer) clearTimeout(this.rescanTimer);
+    this.rescanTimer = setTimeout(() => {
+      this.rescanTimer = null;
+      this.onChange?.();
+    }, RESCAN_DEBOUNCE_MS);
+  }
+
+  /** Every address this wallet holds keys for: the window plus the gap walk. */
+  private ownAddresses(): Set<string> {
+    return new Set([...this._addresses, ...this._discovered].map((k) => k.address));
+  }
+
+  /** Signing key (WIF) for each address this wallet holds keys for. */
+  private signingKeys(): Map<string, string> {
+    return new Map([...this._addresses, ...this._discovered].map((k) => [k.address, k.wif]));
   }
 
   /**
-   * Subscribe to every receive address; on any change, debounce and invoke
-   * the rescan callback.
+   * The most one payment can send: every spendable output in, one output, no
+   * change. The fee is the SDK's size estimate plus the 20 bytes of margin
+   * buildTx adds to its own, so the real rate never falls below the floor.
+   * buildPayment sends exactly this amount without change.
    */
-  subscribe(onChange: () => void): void {
-    for (const a of this._addresses) {
-      this.client
-        .subscribe(a.address, () => {
-          if (this.rescanTimer) clearTimeout(this.rescanTimer);
-          this.rescanTimer = setTimeout(() => {
-            this.rescanTimer = null;
-            onChange();
-          }, RESCAN_DEBOUNCE_MS);
-        })
-        .catch(() => {
-          /* subscription failures are non-fatal; the client auto-reconnects */
-        });
-    }
+  maxSendable(utxos: TaggedUtxo[]): bigint {
+    const spendable = filterFundingCandidates(utxos);
+    if (spendable.length === 0) return 0n;
+    const total = spendable.reduce((sum, u) => sum + u.value, 0n);
+    const max = total - estimateFee(spendable.length, 1, this.feeRate, 20n);
+    return max >= DUST_LIMIT ? max : 0n;
   }
 
   /**
-   * Build + sign + broadcast an RXD payment.
+   * Build and sign an RXD payment, without touching the network. The review
+   * sheet shows this plan, read from the signed bytes, and broadcastPayment
+   * sends exactly these bytes.
    *
-   * Funding is gathered ref-safely across ALL wallet addresses (token-bearing
-   * UTXOs are excluded by selectRxdFunding and can never be signed away).
-   * Change returns to the current receive address.
+   * Funding is gathered ref-safely across all wallet addresses (token-bearing
+   * UTXOs are excluded and can never be signed away), each input is signed with
+   * its own key, and change returns to the current receive address.
    */
-  async sendRxd(
-    utxos: TaggedUtxo[],
-    to: string,
-    amount: bigint,
-  ): Promise<{ txid: string; fee: bigint; hex: string }> {
+  buildPayment(utxos: TaggedUtxo[], to: string, amount: bigint): PaymentPlan {
     if (amount <= 0n) throw new Error("Amount must be greater than zero");
+    const check = checkAddress(to, this.network);
+    if (!check.ok) throw new Error(check.error);
+    const destination = to.trim();
     const feeRate = this.feeRate;
-    const selection = selectRxdFunding(utxos, amount, feeRate, {
-      baseOutputCount: 1,
-      withChange: true,
-    });
 
-    const wifByAddress = new Map(this._addresses.map((a) => [a.address, a.wif]));
-    const wifs = selection.inputs.map((u) => {
-      const w = wifByAddress.get((u as TaggedUtxo).address);
-      if (!w) throw new Error("Missing signing key for a selected input");
-      return w;
+    // Max spends every spendable output with no change. Coin selection always
+    // keeps room for a change output, so it could never reach that amount.
+    const sweep = amount === this.maxSendable(utxos);
+    const inputs: TaggedUtxo[] = sweep
+      ? (filterFundingCandidates(utxos) as TaggedUtxo[])
+      : (selectRxdFunding(utxos, amount, feeRate, {
+          baseOutputCount: 1,
+          withChange: true,
+        }).inputs as TaggedUtxo[]);
+
+    const keys = this.signingKeys();
+    const wifs = inputs.map((u) => {
+      const wif = keys.get(u.address);
+      if (!wif) throw new Error("Missing signing key for a selected input");
+      return wif;
     });
 
     const built = buildTx({
       address: this.currentAddress.address, // change destination
-      wif: wifs.length === 1 ? wifs[0] : wifs,
-      inputs: selection.inputs.map((u) => ({
+      wif: wifs,
+      inputs: inputs.map((u) => ({
         txid: u.txid,
         vout: u.vout,
         value: u.value,
         script: u.script || undefined,
       })),
-      outputs: [{ script: p2pkhScript(to, this.network), value: amount }],
-      addChange: true,
+      outputs: [{ script: p2pkhScript(destination), value: amount }],
+      addChange: !sweep,
       feeRate,
       network: this.network,
     });
 
-    const fee = selection.total - amount - selection.change;
-    const broadcastTxid = await this.client.broadcastTx(built.hex);
-    return { txid: broadcastTxid || built.txid, fee, hex: built.hex };
+    const inputValue = inputs.reduce((sum, u) => sum + u.value, 0n);
+    const own = this.ownAddresses();
+    const outputs = built.outputs.map((o) => {
+      const address = this.scriptToAddress(o.script);
+      return { address, value: o.value, own: address !== null && own.has(address) };
+    });
+    const paid = outputs.reduce((sum, o) => sum + o.value, 0n);
+    const fee = inputValue - paid;
+    if (fee < 0n) throw new Error("Internal error: negative fee");
+    return {
+      hex: built.hex,
+      txid: built.txid,
+      to: destination,
+      amount,
+      fee,
+      // What the transaction pays back, not coin selection's estimate of it.
+      change: paid - amount,
+      outputs,
+    };
   }
 
   /**
-   * Transfer a held FT/NFT to another address. Funding for the fee comes from
-   * token-free UTXOs only; the token value is conserved by the covenant.
+   * Build and sign the transfer of a held FT/NFT output, without touching the
+   * network. The token goes to `to` whole, with its ref and value unchanged.
+   * The fee comes from token-free RXD on any address, and every input is
+   * signed with its own owner's key. The SDK's transferToken signed every
+   * input with one key, which gave an invalid transaction as soon as the
+   * token, or the fee, sat on another address.
    */
-  async transferToken(
-    utxos: TaggedUtxo[],
-    token: TokenHolding,
-    to: string,
-  ): Promise<{ txid: string }> {
-    const funding = utxos.filter((u) => !isTokenBearing(u.script) && !u.refs?.length);
-    const result = await transferToken({
-      client: this.client,
-      address: this.currentAddress.address,
-      wif: this.currentAddress.wif,
-      tokenUtxo: {
-        txid: token.txid,
-        vout: token.vout,
-        value: token.value,
-        script: token.script,
-        refs: [{ ref: token.refDisplay, type: token.kind === "ft" ? "normal" : "single" }],
-      },
-      toAddress: to,
-      fundingUtxos: funding,
+  buildTokenTransfer(utxos: TaggedUtxo[], token: TokenHolding, to: string): TokenTransferPlan {
+    const check = checkAddress(to, this.network);
+    if (!check.ok) throw new Error(check.error);
+    const destination = to.trim();
+    const { ref } = token.kind === "nft" ? parseNftScript(token.script) : parseFtScript(token.script);
+    if (!ref) throw new Error("Internal error: not a token output script");
+
+    // Spending an output that carries a ref would burn that token.
+    const funding = filterFundingCandidates(utxos) as TaggedUtxo[];
+    if (funding.length === 0) {
+      throw new Error("No RXD in this wallet to pay the network fee. Receive some RXD first.");
+    }
+    // The same allowance as the SDK's own transfer: 148 bytes for the token input.
+    const feeInputs = selectRxdFunding(funding, 0n, this.feeRate, {
+      baseOutputCount: 1,
+      extraInputBytes: 148n,
+      withChange: true,
+    }).inputs as TaggedUtxo[];
+
+    const keys = this.signingKeys();
+    const owners = [token.ownerAddress, ...feeInputs.map((u) => u.address)];
+    const wifs = owners.map((address) => {
+      const wif = keys.get(address);
+      if (!wif) throw new Error("Missing signing key for a selected input");
+      return wif;
+    });
+
+    const built = buildTx({
+      address: this.currentAddress.address, // RXD change destination
+      wif: wifs,
+      inputs: [
+        { txid: token.txid, vout: token.vout, value: token.value, script: token.script },
+        ...feeInputs.map((u) => ({
+          txid: u.txid,
+          vout: u.vout,
+          value: u.value,
+          script: u.script || undefined,
+        })),
+      ],
+      outputs: [
+        {
+          script: token.kind === "nft" ? nftScript(destination, ref) : ftScript(destination, ref),
+          value: token.value,
+        },
+      ],
+      addChange: true,
+      feeRate: this.feeRate,
       network: this.network,
     });
-    return { txid: result.txid };
+
+    const inputValue = token.value + feeInputs.reduce((sum, u) => sum + u.value, 0n);
+    const paid = built.outputs.reduce((sum, o) => sum + o.value, 0n);
+    return { hex: built.hex, txid: built.txid, to: destination, fee: inputValue - paid, token };
+  }
+
+  /**
+   * Broadcast a signed payment and return its txid. The server must answer with
+   * the txid the wallet computed. The node's "transaction already in block
+   * chain" means it is out (the SDK looks for that text without its spaces, so
+   * never matched it). Any other failure is thrown: the payment may still have
+   * reached the network, so the caller keeps its txid and asks paymentKnown
+   * before another payment is built, or the next refresh's change could pay
+   * twice.
+   */
+  async broadcastPayment(plan: { hex: string; txid: string }): Promise<string> {
+    let reply: unknown;
+    try {
+      reply = await this.client.broadcastTx(plan.hex);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (/transaction already in block ?chain/i.test(message)) return plan.txid;
+      throw e;
+    }
+    // "" is the SDK's own already-in-chain answer.
+    if (reply !== "" && String(reply).toLowerCase() !== plan.txid) {
+      throw new Error(
+        `The server answered with transaction ${String(reply)}, not ${plan.txid}`,
+      );
+    }
+    return plan.txid;
+  }
+
+  /**
+   * Whether a payment whose broadcast failed reached the network: true when
+   * the server has it, false when it has never seen it. Throws when that
+   * cannot be told, and the payment then stays unsettled.
+   */
+  async paymentKnown(txid: string): Promise<boolean> {
+    let raw: unknown;
+    try {
+      raw = await this.client.request("blockchain.transaction.get", txid);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (/no such mempool or blockchain transaction/i.test(message)) return false;
+      throw e;
+    }
+    // Only a server that received it can produce bytes that hash to its txid.
+    if (!bodyMatchesTxid(raw, txid)) {
+      throw new Error("Your last payment's status is unclear: the server's copy of it does not match");
+    }
+    return true;
   }
 
   dispose(): void {
@@ -645,8 +874,11 @@ export class WalletService {
     this.pollTimer = null;
     if (this.rescanTimer) clearTimeout(this.rescanTimer);
     this.rescanTimer = null;
+    this.onChange = null;
+    this.watched.clear();
     this.parsedCache.clear();
     this.headerTimeCache.clear();
-    this.client.close();
+    // For good: a scan or probe still running cannot reconnect it.
+    this.client.lock();
   }
 }

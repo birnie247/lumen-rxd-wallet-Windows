@@ -1,0 +1,22 @@
+import { describe, expect, it, vi } from "vitest";
+import { LockableElectrumClient } from "./client";
+
+describe("LockableElectrumClient", () => {
+  it("reports a reconnect once per new socket, however many callers were waiting", async () => {
+    const client = new LockableElectrumClient({ endpoint: "wss://x.example" });
+    let sockets = 0;
+    vi.spyOn(client as any, "openSocket").mockImplementation(async function (this: any) {
+      sockets++;
+      await new Promise((r) => setTimeout(r, 5));
+      this.ws = { readyState: 1, send: vi.fn(), close: vi.fn() };
+    });
+    const onReconnect = vi.fn();
+    client.onReconnect = onReconnect;
+    await client.connect(); // first socket: not a reconnect
+    (client as any).ws = undefined; // the socket dropped
+    await Promise.all([client.connect(), client.connect(), client.connect(), client.connect()]);
+    expect(sockets).toBe(2);
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    client.lock();
+  });
+});

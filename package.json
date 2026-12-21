@@ -11,11 +11,12 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
-    "icons": "node scripts/make-icons.mjs"
+    "icons": "node scripts/make-icons.mjs",
+    "test": "vitest run"
   },
   "dependencies": {
-    "@radiant-core/radiantjs": "^2.0.6",
-    "@radiant-core/sdk": "^0.2.1",
+    "@radiant-core/radiantjs": "2.0.6",
+    "@radiant-core/sdk": "0.2.1",
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-opener": "^2.2.6",
     "@tauri-apps/plugin-store": "^2.2.0",
@@ -32,12 +33,16 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.4",
     "@tauri-apps/cli": "^2.5.0",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.5.0",
+    "jsdom": "^31.3.0",
     "sharp": "^0.34.2",
     "tailwindcss": "^4.1.4",
     "typescript": "^5.8.3",
-    "vite": "^6.3.5"
+    "vite": "^6.4.6",
+    "vitest": "^5.1.2"
   }
 }
