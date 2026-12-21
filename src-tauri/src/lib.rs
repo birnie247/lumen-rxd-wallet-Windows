@@ -1,3 +1,7 @@
+mod storage;
+
+use tauri::Manager;
+
 #[tauri::command]
 fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
@@ -31,10 +35,30 @@ fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // First, as the plugin requires. A second copy of the app (another
+        // launch, or the portable exe next to the installed one) would share
+        // wallet.json, and its saves could undo this one's: it focuses this
+        // window and exits instead.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(navigation_guard())
-        .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![app_version])
+        .setup(|app| {
+            // The folder tauri-plugin-store used, so existing wallets open as before.
+            let dir = app.path().app_data_dir()?;
+            app.manage(storage::WalletFile::new(&dir));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_version,
+            storage::storage_get,
+            storage::storage_set,
+            storage::storage_delete
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Lumen RXD Wallet");
 }

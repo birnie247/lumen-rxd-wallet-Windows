@@ -1,39 +1,33 @@
 /**
- * Local persistence via tauri-plugin-store.
+ * Local persistence: <app-data>/wallet.json, read and written by the app's own
+ * Rust code (src-tauri/src/storage.rs), by key only. The webview never names a
+ * file. (It used tauri-plugin-store, which took any path from the page.)
  *
- * Files: <app-data>/wallet.json
  * Keys:
- *   vault    -> VaultBlob (encrypted mnemonic; the only sensitive data)
- *   settings -> Settings (network, endpoint, address index, auto-lock)
+ *   vault            -> VaultBlob (encrypted mnemonic; the only sensitive data)
+ *   settings         -> Settings (network, endpoint, address index, auto-lock)
+ *   passwordWait     -> the wait after wrong passwords
+ *   unsettledPayment -> txid of a payment whose broadcast failed
+ *
+ * A read of a file that exists but is damaged rejects: it never reads as "no
+ * wallet".
  */
-import { Store } from "@tauri-apps/plugin-store";
+import { invoke } from "@tauri-apps/api/core";
 import type { VaultBlob } from "./crypto";
 import { sanitizeSettings, type Settings } from "./settings";
 
-let storePromise: Promise<Store> | null = null;
+export type StoreKey = "vault" | "settings" | "passwordWait" | "unsettledPayment";
 
-export function store(): Promise<Store> {
-  if (!storePromise) {
-    storePromise = Store.load("wallet.json", { autoSave: true });
-  }
-  return storePromise;
+export async function loadKey<T>(key: StoreKey): Promise<T | undefined> {
+  return (await invoke<T | null>("storage_get", { key })) ?? undefined;
 }
 
-export async function loadKey<T>(key: string): Promise<T | undefined> {
-  const s = await store();
-  return s.get<T>(key);
+export async function saveKey(key: StoreKey, value: unknown): Promise<void> {
+  await invoke("storage_set", { key, value });
 }
 
-export async function saveKey(key: string, value: unknown): Promise<void> {
-  const s = await store();
-  await s.set(key, value);
-  await s.save();
-}
-
-export async function removeKey(key: string): Promise<void> {
-  const s = await store();
-  await s.delete(key);
-  await s.save();
+export async function removeKey(key: StoreKey): Promise<void> {
+  await invoke("storage_delete", { key });
 }
 
 export { DEFAULT_SETTINGS, type Settings } from "./settings";

@@ -12,14 +12,13 @@ const svc = vi.hoisted(() => ({
   broadcastPayment: null as unknown as AnyFn,
 }));
 
-vi.mock("@tauri-apps/plugin-store", () => ({
-  Store: {
-    load: async () => ({
-      get: async (k: string) => disk.get(k),
-      set: async (k: string, v: unknown) => void disk.set(k, v),
-      delete: async (k: string) => disk.delete(k),
-      save: async () => undefined,
-    }),
+/** The app's Rust storage commands, over an in-memory "disk". */
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: async (cmd: string, args: { key: string; value?: unknown }) => {
+    if (cmd === "storage_get") return disk.has(args.key) ? disk.get(args.key) : null;
+    if (cmd === "storage_set") return void disk.set(args.key, args.value);
+    if (cmd === "storage_delete") return void disk.delete(args.key);
+    throw new Error(`unexpected command ${cmd}`);
   },
 }));
 vi.mock("../lib/crypto", () => ({

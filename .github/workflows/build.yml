@@ -52,6 +52,10 @@ jobs:
       - name: Build (NSIS + MSI + raw binary)
         run: npm run tauri build
 
+      # After the build: compiling the crate embeds dist/, which the build makes.
+      - name: Run the Rust tests (wallet file storage)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
       - name: Name the portable binary (version + portable)
         run: |
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
@@ -97,6 +101,9 @@ jobs:
 
       - name: Verify the .app was produced
         run: test -d "src-tauri/target/release/bundle/macos/Lumen RXD Wallet.app"
+
+      - name: Run the Rust tests (wallet file storage)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Name the DMG (version + macOS)
         run: |

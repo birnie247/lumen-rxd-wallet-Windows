@@ -133,7 +133,7 @@ and the in-app `src/assets/radiant-mark.png`.
 ```
  React UI (webview)                     Rust host (Tauri)
  ─────────────────────                  ────────────────────────────
- views/ + state/AppContext ───invoke─►  tauri-plugin-store
+ views/ + state/AppContext ───invoke─►  storage.rs (4 named keys)
          │                                └─ wallet.json (encrypted vault)
          ▼                              tauri-plugin-opener
  lib/walletService.ts                     └─ opens explorer links
@@ -147,9 +147,10 @@ and the in-app `src/assets/radiant-mark.png`.
 - **All key material and signing happen in the webview** using the Radiant SDK
   (`@radiant-core/radiantjs` under the hood). Rust never sees the seed; it only
   persists the encrypted vault and opens URLs.
-- The Rust side is deliberately thin (`src-tauri/src/lib.rs` registers the store
-  and opener plugins), so the security-critical surface is the same code on
-  macOS and Windows.
+- The Rust side is deliberately thin: `src-tauri/src/lib.rs` registers the
+  opener and single-instance plugins and a navigation guard, and
+  `src-tauri/src/storage.rs` reads and writes `wallet.json`. The
+  security-critical surface is the same code on macOS and Windows.
 - `src/shims.ts` must stay the first import — it installs the `Buffer`,
   `process` and `global` shims that radiantjs expects in a browser context.
 
@@ -174,7 +175,7 @@ src/
   components/ui.tsx        # buttons, modal, icons, RadiantMark
   lib/
     crypto.ts              # WebCrypto vault (PBKDF2 + AES-256-GCM)
-    store.ts               # tauri-plugin-store wrapper + Settings type
+    store.ts               # wallet.json keys, through the Rust storage commands
     walletService.ts       # HD wallet, scans, funding, signing, tokens
     explorer.ts            # explorer deep links (rxdexplorer.com)
     format.ts              # RXD/photon formatting, dates, truncation
@@ -186,7 +187,8 @@ src/
     HistoryView  TokensView  AddressesView    # activity, Glyph, all addresses
     SettingsView                              # network, security, about
 src-tauri/
-  src/lib.rs               # Tauri entry (store + opener plugins)
+  src/lib.rs               # Tauri entry (opener, single instance, navigation guard)
+  src/storage.rs           # wallet.json: fixed path, named keys, atomic saves
   tauri.conf.json          # window, CSP, bundle metadata
   icons/                   # radiant mark + generated icon sets
 scripts/make-icons.mjs     # icon pipeline (sharp + iconutil)
@@ -196,7 +198,14 @@ BUILDING-WINDOWS.md        # local Windows build guide
 
 ## Data on disk & security model
 
-Everything lives in one store file, `wallet.json`, in the app data directory:
+Everything lives in one file, `wallet.json`, in the app data directory. Only
+the app's own Rust code (`src-tauri/src/storage.rs`) touches it: the webview
+reads and writes four named keys and never names a file. A save goes to a
+temporary file, flushed to disk, which then replaces the old one in a single
+rename, so a crash or a full disk leaves the previous file whole. A file that
+exists but can't be read is never treated as "no wallet" and never overwritten:
+the app stops on an error instead. Only one copy of the app runs at a time; a
+second launch focuses the first window.
 
 | OS | Path |
 |---|---|
