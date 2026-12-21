@@ -29,6 +29,7 @@ import {
 } from "../lib/store";
 import {
   WalletService,
+  type PaymentPlan,
   type ScanResult,
   type TokenHolding,
 } from "../lib/walletService";
@@ -58,7 +59,12 @@ interface AppApi {
 
   refresh: () => Promise<void>;
   newAddress: () => Promise<void>;
-  send: (to: string, amount: bigint) => Promise<{ txid: string; fee: bigint }>;
+  /** The most one payment can send right now (0 when nothing can). */
+  maxSendable: bigint;
+  /** Build and sign a payment for review; nothing is broadcast. */
+  prepareSend: (to: string, amount: bigint) => Promise<PaymentPlan>;
+  /** Broadcast a payment that was reviewed. */
+  broadcastPayment: (plan: PaymentPlan) => Promise<{ txid: string; fee: bigint }>;
   transfer: (token: TokenHolding, to: string) => Promise<{ txid: string }>;
   /** Verify the vault password and return the recovery phrase (Settings → backup). */
   revealMnemonic: (password: string) => Promise<string>;
@@ -287,15 +293,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await doRescan();
   }, [doRescan]);
 
-  const send = useCallback(
+  const prepareSend = useCallback(
     async (to: string, amount: bigint) => {
       const svc = serviceRef.current;
       if (!svc || !scan) throw new Error("Wallet is locked");
-      const res = await svc.sendRxd(scan.utxos, to, amount);
-      await doRescan();
-      return { txid: res.txid, fee: res.fee };
+      // A payment whose broadcast failed may still have gone out. Nothing new
+      // is built until the server says what happened to it.
+      const earlier = await svc.earlierPaymentSent();
+      if (earlier) {
+        void doRescan();
+        throw new Error(
+          `Your previous payment went out after all (transaction ${earlier}). Check your balance before sending again.`,
+        );
+      }
+      return svc.buildPayment(scan.utxos, to, amount);
     },
     [scan, doRescan],
+  );
+
+  const broadcastPayment = useCallback(
+    async (plan: PaymentPlan) => {
+      const svc = serviceRef.current;
+      if (!svc) throw new Error("Wallet is locked");
+      const txid = await svc.broadcastPayment(plan);
+      void doRescan();
+      return { txid, fee: plan.fee };
+    },
+    [doRescan],
   );
 
   const transfer = useCallback(
@@ -358,7 +382,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       changePassword,
       refresh,
       newAddress,
-      send,
+      maxSendable: scan && serviceRef.current ? serviceRef.current.maxSendable(scan.utxos) : 0n,
+      prepareSend,
+      broadcastPayment,
       transfer,
       revealMnemonic,
     }),
@@ -378,7 +404,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       changePassword,
       refresh,
       newAddress,
-      send,
+      prepareSend,
+      broadcastPayment,
       transfer,
       revealMnemonic,
     ],

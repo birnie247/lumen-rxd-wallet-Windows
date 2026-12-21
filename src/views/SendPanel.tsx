@@ -1,6 +1,6 @@
 /**
- * Send RXD: recipient (address or WAVE name), amount, fee preview,
- * confirmation modal, broadcast + result.
+ * Send RXD: recipient (address or WAVE name), amount, then a review of the
+ * signed transaction (its exact fee and change) before it is broadcast.
  */
 import { useMemo, useState } from "react";
 import {
@@ -9,6 +9,8 @@ import {
   waveResolve,
 } from "@radiant-core/sdk";
 import { useApp, friendly } from "../state/AppContext";
+import type { PaymentPlan } from "../lib/walletService";
+import { checkAddress } from "../lib/address";
 import { fmtRxd, truncateMiddle } from "../lib/format";
 import {
   Button,
@@ -26,29 +28,36 @@ import { openExternal, explorerTxUrl } from "../lib/explorer";
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{26,60}$/;
 
 export function SendPanel() {
-  const { scan, settings, send } = useApp();
+  const { scan, settings, maxSendable, prepareSend, broadcastPayment } = useApp();
   const [recipient, setRecipient] = useState("");
   const [amount, setAmount] = useState("");
   const [waveBusy, setWaveBusy] = useState(false);
   const [waveError, setWaveError] = useState<string | null>(null);
   const [resolved, setResolved] = useState<{ name: string; address: string } | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [plan, setPlan] = useState<PaymentPlan | null>(null);
+  const [preparing, setPreparing] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [result, setResult] = useState<{ txid: string; fee: bigint } | null>(null);
 
   const trimmed = recipient.trim();
   const looksLikeAddress = BASE58.test(trimmed);
-  const destination = trimmed ? (looksLikeAddress ? trimmed : resolved?.address ?? null) : null;
+  const candidate = trimmed ? (looksLikeAddress ? trimmed : resolved?.address ?? null) : null;
+  // A WAVE name can point at any address, so its target is checked too.
+  const addressCheck = candidate ? checkAddress(candidate, settings.network) : null;
+  const destination = addressCheck?.ok ? candidate : null;
+  const addressError =
+    addressCheck && !addressCheck.ok
+      ? looksLikeAddress
+        ? addressCheck.error
+        : `That WAVE name points to an address this wallet cannot pay. ${addressCheck.error}`
+      : null;
 
   const fundingTotal = useMemo(() => {
     let t = 0n;
     for (const u of scan?.utxos ?? []) if (!u.refs?.length) t += u.value;
     return t;
   }, [scan]);
-
-  // 3-input / 2-output worst case at the network floor (real fee is measured).
-  const feeEstimate = 10_000n * (10n + 148n * 3n + 34n * 2n);
 
   const parsedAmount = useMemo(() => {
     try {
@@ -59,8 +68,6 @@ export function SendPanel() {
       return null;
     }
   }, [amount]);
-
-  const maxPhotons = fundingTotal > feeEstimate * 2n ? fundingTotal - feeEstimate * 2n : 0n;
 
   if (result) {
     return (
@@ -121,18 +128,32 @@ export function SendPanel() {
     }
   };
 
-  const doSend = async () => {
+  const review = async () => {
     if (!destination || !parsedAmount) return;
-    setSending(true);
+    setPreparing(true);
     setSendError(null);
     try {
-      const res = await send(destination, parsedAmount);
-      setResult(res);
+      setPlan(await prepareSend(destination, parsedAmount));
     } catch (e) {
       setSendError(friendly(e));
     } finally {
+      setPreparing(false);
+    }
+  };
+
+  const doSend = async () => {
+    if (!plan) return;
+    setSending(true);
+    setSendError(null);
+    try {
+      setResult(await broadcastPayment(plan));
+    } catch (e) {
+      setSendError(
+        `Broadcast failed: ${friendly(e)}. The payment may still have reached the network, so the wallet checks for it before you can send again.`,
+      );
+    } finally {
       setSending(false);
-      setConfirming(false);
+      setPlan(null);
     }
   };
 
@@ -189,11 +210,11 @@ export function SendPanel() {
               variant="subtle"
               className="shrink-0 px-3"
               onClick={() =>
-                maxPhotons > 0n &&
-                setAmount(photonsToRxd(maxPhotons).replace(/\.?0+$/, ""))
+                maxSendable > 0n &&
+                setAmount(photonsToRxd(maxSendable).replace(/\.?0+$/, ""))
               }
-              disabled={maxPhotons === 0n}
-              title="Send maximum (minus fees)"
+              disabled={maxSendable === 0n}
+              title="Send everything, minus the network fee"
             >
               Max
             </Button>
@@ -202,16 +223,21 @@ export function SendPanel() {
       </div>
 
       <div className="mt-3 flex items-center justify-between text-[12px] text-faint">
-        <span>Network fee ≈ {fmtRxd(feeEstimate * 2n)} RXD (measured exactly before broadcasting)</span>
+        <span>The exact network fee is shown before you confirm.</span>
         <button
           className="text-accent hover:brightness-110 disabled:opacity-40"
-          onClick={() => setConfirming(true)}
-          disabled={!destination || !parsedAmount || parsedAmount > fundingTotal}
+          onClick={() => void review()}
+          disabled={!destination || !parsedAmount || parsedAmount > fundingTotal || preparing}
         >
-          Review &amp; send →
+          {preparing ? "Preparing…" : "Review & send →"}
         </button>
       </div>
 
+      {addressError && (
+        <div className="mt-3">
+          <ErrorNote text={addressError} />
+        </div>
+      )}
       {waveError && (
         <div className="mt-3">
           <ErrorNote text={waveError} onDismiss={() => setWaveError(null)} />
@@ -228,14 +254,12 @@ export function SendPanel() {
         </div>
       )}
 
-      {confirming && destination !== null && parsedAmount !== null && (
+      {plan && (
         <ConfirmSend
-          to={destination}
+          plan={plan}
           viaWave={resolved?.name ?? null}
-          amount={parsedAmount}
-          feeEstimate={feeEstimate}
           busy={sending}
-          onBack={() => setConfirming(false)}
+          onBack={() => setPlan(null)}
           onConfirm={doSend}
         />
       )}
@@ -244,31 +268,39 @@ export function SendPanel() {
 }
 
 function ConfirmSend({
-  to,
+  plan,
   viaWave,
-  amount,
-  feeEstimate,
   busy,
   onBack,
   onConfirm,
 }: {
-  to: string;
+  plan: PaymentPlan;
   viaWave: string | null;
-  amount: bigint;
-  feeEstimate: bigint;
   busy: boolean;
   onBack: () => void;
   onConfirm: () => void;
 }) {
+  const toOwnAddress = plan.outputs[0]?.own ?? false;
   return (
-    <Modal title="Confirm transaction" onClose={onBack}>
+    <Modal title="Confirm transaction" onClose={onBack} busy={busy}>
       <dl className="space-y-2.5 text-[13.5px]">
-        <Row k="To" v={<span className="break-all font-mono text-[12px]">{to}</span>} />
+        <Row k="To" v={<span className="break-all font-mono text-[12px]">{plan.to}</span>} />
         {viaWave && <Row k="WAVE name" v={viaWave} />}
-        <Row k="Amount" v={<span className="font-semibold">{fmtRxd(amount)} RXD</span>} />
-        <Row k="Network fee" v={`≈ ${fmtRxd(feeEstimate * 2n)} RXD (floor rate)`} />
-        <Row k="Change" v="Returns to your latest receive address" />
+        <Row k="Amount" v={<span className="font-semibold">{fmtRxd(plan.amount)} RXD</span>} />
+        <Row k="Network fee" v={`${fmtRxd(plan.fee)} RXD`} />
+        {plan.change > 0n && (
+          <Row k="Change" v={`${fmtRxd(plan.change)} RXD back to your receive address`} />
+        )}
+        <Row
+          k="Total"
+          v={<span className="font-semibold">{fmtRxd(plan.amount + plan.fee)} RXD</span>}
+        />
       </dl>
+      {toOwnAddress && (
+        <p className="mt-4 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-[12.5px] text-warn">
+          This is one of your own addresses. The RXD stays in this wallet, minus the network fee.
+        </p>
+      )}
       <div className="mt-5 flex justify-end gap-2">
         <Button variant="ghost" onClick={onBack} disabled={busy}>
           Back

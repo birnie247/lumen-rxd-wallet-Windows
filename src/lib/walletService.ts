@@ -29,11 +29,15 @@ import {
   unpackRef,
   radiantjs,
   estimateFee,
+  filterFundingCandidates,
+  DUST_LIMIT,
   MIN_RELAY_FEE_RATE,
   type DerivedKey,
   type NetworkName,
   type Utxo,
 } from "@radiant-core/sdk";
+import { checkAddress } from "./address";
+import { bodyMatchesTxid } from "./txid";
 
 /** A UTXO tagged with the wallet address it was found under. */
 export interface TaggedUtxo extends Utxo {
@@ -71,6 +75,19 @@ export interface TokenHolding {
   ownerAddress: string;
   /** The mint output itself is confirmed. */
   mintedConfirmed: boolean;
+}
+
+/** A signed payment, described from its own bytes for the review sheet. */
+export interface PaymentPlan {
+  hex: string;
+  txid: string;
+  to: string;
+  amount: bigint;
+  /** Inputs minus outputs of the signed transaction. */
+  fee: bigint;
+  /** What the transaction pays back to this wallet (0 for Max). */
+  change: bigint;
+  outputs: { address: string | null; value: bigint; own: boolean }[];
 }
 
 export interface PerAddress {
@@ -122,6 +139,8 @@ export class WalletService {
   private headerTimeCache = new Map<number, number | undefined>();
   /** Addresses found by the gap-limit walk (both chains); used to classify txs. */
   private _discovered: DerivedKey[] = [];
+  /** A payment whose broadcast failed: it may still have gone out. */
+  private unsettledTxid: string | null = null;
 
   constructor(
     hd: HDWallet,
@@ -566,50 +585,148 @@ export class WalletService {
     }
   }
 
-  /**
-   * Build + sign + broadcast an RXD payment.
-   *
-   * Funding is gathered ref-safely across ALL wallet addresses (token-bearing
-   * UTXOs are excluded by selectRxdFunding and can never be signed away).
-   * Change returns to the current receive address.
-   */
-  async sendRxd(
-    utxos: TaggedUtxo[],
-    to: string,
-    amount: bigint,
-  ): Promise<{ txid: string; fee: bigint; hex: string }> {
-    if (amount <= 0n) throw new Error("Amount must be greater than zero");
-    const feeRate = this.feeRate;
-    const selection = selectRxdFunding(utxos, amount, feeRate, {
-      baseOutputCount: 1,
-      withChange: true,
-    });
+  /** Every address this wallet holds keys for: the window plus the gap walk. */
+  private ownAddresses(): Set<string> {
+    return new Set([...this._addresses, ...this._discovered].map((k) => k.address));
+  }
 
-    const wifByAddress = new Map(this._addresses.map((a) => [a.address, a.wif]));
-    const wifs = selection.inputs.map((u) => {
-      const w = wifByAddress.get((u as TaggedUtxo).address);
-      if (!w) throw new Error("Missing signing key for a selected input");
-      return w;
+  /**
+   * The most one payment can send: every spendable output in, one output, no
+   * change. The fee is the SDK's size estimate plus the 20 bytes of margin
+   * buildTx adds to its own, so the real rate never falls below the floor.
+   * buildPayment sends exactly this amount without change.
+   */
+  maxSendable(utxos: TaggedUtxo[]): bigint {
+    const spendable = filterFundingCandidates(utxos);
+    if (spendable.length === 0) return 0n;
+    const total = spendable.reduce((sum, u) => sum + u.value, 0n);
+    const max = total - estimateFee(spendable.length, 1, this.feeRate, 20n);
+    return max >= DUST_LIMIT ? max : 0n;
+  }
+
+  /**
+   * Build and sign an RXD payment, without touching the network. The review
+   * sheet shows this plan, read from the signed bytes, and broadcastPayment
+   * sends exactly these bytes.
+   *
+   * Funding is gathered ref-safely across all wallet addresses (token-bearing
+   * UTXOs are excluded and can never be signed away), each input is signed with
+   * its own key, and change returns to the current receive address.
+   */
+  buildPayment(utxos: TaggedUtxo[], to: string, amount: bigint): PaymentPlan {
+    if (amount <= 0n) throw new Error("Amount must be greater than zero");
+    const check = checkAddress(to, this.network);
+    if (!check.ok) throw new Error(check.error);
+    const destination = to.trim();
+    const feeRate = this.feeRate;
+
+    // Max spends every spendable output with no change. Coin selection always
+    // keeps room for a change output, so it could never reach that amount.
+    const sweep = amount === this.maxSendable(utxos);
+    const inputs: TaggedUtxo[] = sweep
+      ? (filterFundingCandidates(utxos) as TaggedUtxo[])
+      : (selectRxdFunding(utxos, amount, feeRate, {
+          baseOutputCount: 1,
+          withChange: true,
+        }).inputs as TaggedUtxo[]);
+
+    const keys = new Map(
+      [...this._addresses, ...this._discovered].map((k) => [k.address, k.wif]),
+    );
+    const wifs = inputs.map((u) => {
+      const wif = keys.get(u.address);
+      if (!wif) throw new Error("Missing signing key for a selected input");
+      return wif;
     });
 
     const built = buildTx({
       address: this.currentAddress.address, // change destination
-      wif: wifs.length === 1 ? wifs[0] : wifs,
-      inputs: selection.inputs.map((u) => ({
+      wif: wifs,
+      inputs: inputs.map((u) => ({
         txid: u.txid,
         vout: u.vout,
         value: u.value,
         script: u.script || undefined,
       })),
-      outputs: [{ script: p2pkhScript(to, this.network), value: amount }],
-      addChange: true,
+      outputs: [{ script: p2pkhScript(destination), value: amount }],
+      addChange: !sweep,
       feeRate,
       network: this.network,
     });
 
-    const fee = selection.total - amount - selection.change;
-    const broadcastTxid = await this.client.broadcastTx(built.hex);
-    return { txid: broadcastTxid || built.txid, fee, hex: built.hex };
+    const inputValue = inputs.reduce((sum, u) => sum + u.value, 0n);
+    const own = this.ownAddresses();
+    const outputs = built.outputs.map((o) => {
+      const address = this.scriptToAddress(o.script);
+      return { address, value: o.value, own: address !== null && own.has(address) };
+    });
+    const paid = outputs.reduce((sum, o) => sum + o.value, 0n);
+    const fee = inputValue - paid;
+    if (fee < 0n) throw new Error("Internal error: negative fee");
+    return {
+      hex: built.hex,
+      txid: built.txid,
+      to: destination,
+      amount,
+      fee,
+      // What the transaction pays back, not coin selection's estimate of it.
+      change: paid - amount,
+      outputs,
+    };
+  }
+
+  /**
+   * Broadcast a signed payment and return its txid. The server must answer with
+   * the txid the wallet computed. The node's "transaction already in block
+   * chain" means it is out (the SDK looks for that text without its spaces, so
+   * never matched it). Any other failure leaves the payment unsettled: it may
+   * still have reached the network, so earlierPaymentSent must clear it before
+   * another payment is built, or the next refresh's change could pay twice.
+   */
+  async broadcastPayment(plan: { hex: string; txid: string }): Promise<string> {
+    let reply: unknown;
+    try {
+      reply = await this.client.broadcastTx(plan.hex);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (/transaction already in block ?chain/i.test(message)) return plan.txid;
+      this.unsettledTxid = plan.txid;
+      throw e;
+    }
+    // "" is the SDK's own already-in-chain answer.
+    if (reply !== "" && String(reply).toLowerCase() !== plan.txid) {
+      this.unsettledTxid = plan.txid;
+      throw new Error(
+        `The server answered with transaction ${String(reply)}, not ${plan.txid}`,
+      );
+    }
+    this.unsettledTxid = null;
+    return plan.txid;
+  }
+
+  /**
+   * The txid of an earlier payment whose broadcast failed but which did go out,
+   * or null when there is none or the server has never seen it. Throws when
+   * that cannot be told; the payment then stays unsettled.
+   */
+  async earlierPaymentSent(): Promise<string | null> {
+    const txid = this.unsettledTxid;
+    if (!txid) return null;
+    let raw: unknown;
+    try {
+      raw = await this.client.request("blockchain.transaction.get", txid);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (!/no such mempool or blockchain transaction/i.test(message)) throw e;
+      this.unsettledTxid = null;
+      return null;
+    }
+    // Only a server that received it can produce bytes that hash to its txid.
+    if (!bodyMatchesTxid(raw, txid)) {
+      throw new Error("Your last payment's status is unclear: the server's copy of it does not match");
+    }
+    this.unsettledTxid = null;
+    return txid;
   }
 
   /**
