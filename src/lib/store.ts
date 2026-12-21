@@ -7,8 +7,8 @@
  *   settings -> Settings (network, endpoint, address index, auto-lock)
  */
 import { Store } from "@tauri-apps/plugin-store";
-import type { NetworkName } from "@radiant-core/sdk";
 import type { VaultBlob } from "./crypto";
+import { sanitizeSettings, type Settings } from "./settings";
 
 let storePromise: Promise<Store> | null = null;
 
@@ -36,22 +36,7 @@ export async function removeKey(key: string): Promise<void> {
   await s.save();
 }
 
-export interface Settings {
-  network: Extract<NetworkName, "mainnet" | "testnet">;
-  /** Custom ElectrumX wss/ws endpoint; empty = network default. */
-  customEndpoint: string;
-  /** Highest derived receive index in use (address #0..receiveIndex are the wallet's). */
-  receiveIndex: number;
-  /** Auto-lock after N minutes of inactivity; 0 = disabled. */
-  autoLockMinutes: number;
-}
-
-export const DEFAULT_SETTINGS: Settings = {
-  network: "mainnet",
-  customEndpoint: "",
-  receiveIndex: 0,
-  autoLockMinutes: 15,
-};
+export { DEFAULT_SETTINGS, type Settings } from "./settings";
 
 export const VAULT_KEY = "vault";
 export const SETTINGS_KEY = "settings";
@@ -60,7 +45,11 @@ export async function loadVault(): Promise<VaultBlob | null> {
   return (await loadKey<VaultBlob>(VAULT_KEY)) ?? null;
 }
 
+/** Saved settings, every value checked again: the file can be damaged or edited. */
+export async function loadSettingsChecked(): Promise<{ settings: Settings; problems: string[] }> {
+  return sanitizeSettings(await loadKey<unknown>(SETTINGS_KEY));
+}
+
 export async function loadSettings(): Promise<Settings> {
-  const s = await loadKey<Partial<Settings>>(SETTINGS_KEY);
-  return { ...DEFAULT_SETTINGS, ...(s ?? {}) };
+  return (await loadSettingsChecked()).settings;
 }

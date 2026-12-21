@@ -6,7 +6,6 @@ import { useState } from "react";
 import { useApp, friendly, defaultEndpointFor } from "../state/AppContext";
 import {
   Button,
-  CopyButton,
   ErrorNote,
   Field,
   inputCls,
@@ -17,8 +16,11 @@ import {
   ShieldIcon,
   ExternalIcon,
 } from "../components/ui";
+import { SeedWords } from "../components/SeedWords";
 import { openExternal } from "../lib/explorer";
 import { assessPassword, MIN_PASSWORD_LENGTH } from "../lib/password";
+import { useScreenCaptureBlock } from "../lib/screenCapture";
+import { checkEndpoint } from "../lib/settings";
 
 export function SettingsView() {
   const { settings, updateSettings } = useApp();
@@ -31,11 +33,9 @@ export function SettingsView() {
     setApplying(true);
     setNetError(null);
     try {
-      const ep = endpoint.trim();
-      if (ep && !/^(wss:|ws:)/.test(ep)) {
-        throw new Error("Endpoint must start with wss:// or ws://");
-      }
-      await updateSettings({ network, customEndpoint: ep });
+      const check = checkEndpoint(endpoint);
+      if (!check.ok) throw new Error(check.error);
+      await updateSettings({ network, customEndpoint: check.value });
     } catch (e) {
       setNetError(friendly(e));
     } finally {
@@ -172,7 +172,7 @@ function SecuritySection() {
       <div className="space-y-2">
         <SecurityRow
           title="Recovery phrase"
-          body="Show and copy your 12-word backup (password required)."
+          body="Show your 12-word backup (password required)."
           action="Reveal"
           onClick={() => setModal("reveal")}
         />
@@ -239,6 +239,7 @@ function RevealModal({
   const [words, setWords] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const capture = useScreenCaptureBlock(words !== null);
 
   const go = async () => {
     setBusy(true);
@@ -279,21 +280,8 @@ function RevealModal({
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <p className="text-[12.5px] text-muted">Write these down and store them offline:</p>
-            <CopyButton text={words.join(" ")} />
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            {words.map((w, i) => (
-              <div
-                key={i}
-                className="flex items-center gap-2 rounded-lg bg-panel px-2.5 py-1.5 font-mono text-[13px]"
-              >
-                <span className="w-5 shrink-0 text-right text-faint">{i + 1}.</span>
-                {w}
-              </div>
-            ))}
-          </div>
+          <p className="text-[12.5px] text-muted">Write these down and store them offline:</p>
+          <SeedWords words={words} capture={capture} />
           <div className="flex justify-end">
             <Button onClick={onClose}>Done</Button>
           </div>

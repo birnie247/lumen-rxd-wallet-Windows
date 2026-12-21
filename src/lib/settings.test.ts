@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import { checkEndpoint, sanitizeSettings } from "./settings";
+
+describe("checkEndpoint", () => {
+  it("accepts a wss:// host, with or without a port, and normalises it", () => {
+    expect(checkEndpoint("wss://electrumx.radiantcore.org:443")).toEqual({
+      ok: true,
+      value: "wss://electrumx.radiantcore.org:443",
+    });
+    expect(checkEndpoint(" wss://rxdexplorer.com/ ")).toEqual({ ok: true, value: "wss://rxdexplorer.com" });
+    expect(checkEndpoint("")).toEqual({ ok: true, value: "" });
+  });
+
+  it("refuses unencrypted ws:// except to this computer", () => {
+    expect(checkEndpoint("ws://electrumx.example.org:50001").ok).toBe(false);
+    expect(checkEndpoint("ws://localhost:50011").ok).toBe(true);
+    expect(checkEndpoint("ws://127.0.0.1:50011").ok).toBe(true);
+  });
+
+  it("refuses credentials, paths, queries, other schemes and bare IPs", () => {
+    for (const bad of [
+      "wss://user:pw@host.example",
+      "wss://host.example/path",
+      "wss://host.example/?q=1",
+      "https://host.example",
+      "wss://192.0.2.10:50022",
+      "wss://[2001:db8::1]:50022",
+      "not a url",
+    ]) {
+      expect(checkEndpoint(bad).ok, bad).toBe(false);
+    }
+  });
+});
+
+describe("sanitizeSettings", () => {
+  it("keeps good values", () => {
+    const good = { network: "testnet", customEndpoint: "wss://t.example", receiveIndex: 7, autoLockMinutes: 1 };
+    expect(sanitizeSettings(good)).toEqual({ settings: good, problems: [] });
+  });
+
+  it("drops anything a damaged or tampered file could use against the app", () => {
+    const { settings, problems } = sanitizeSettings({
+      network: "regtest",
+      customEndpoint: "ws://attacker.example:50001",
+      receiveIndex: 1e9,
+      autoLockMinutes: -5,
+    });
+    expect(settings).toEqual({
+      network: "mainnet",
+      customEndpoint: "",
+      receiveIndex: 0,
+      autoLockMinutes: 15,
+    });
+    expect(problems.length).toBeGreaterThan(0);
+  });
+});

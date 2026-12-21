@@ -21,12 +21,19 @@ import { assessPassword } from "../lib/password";
 import {
   loadVault,
   loadSettings,
+  loadSettingsChecked,
   saveKey,
   removeKey,
   VAULT_KEY,
   SETTINGS_KEY,
   type Settings,
 } from "../lib/store";
+import {
+  describeWait,
+  passwordWaitMs,
+  recordRightPassword,
+  recordWrongPassword,
+} from "../lib/passwordWait";
 import {
   WalletService,
   type PaymentPlan,
@@ -72,6 +79,8 @@ interface AppApi {
   ) => Promise<{ txid: string; fee: bigint }>;
   /** Verify the vault password and return the recovery phrase (Settings → backup). */
   revealMnemonic: (password: string) => Promise<string>;
+  /** How long until a password may be tried again, after too many wrong ones (0 = now). */
+  passwordWaitMs: () => Promise<number>;
 }
 
 const Ctx = createContext<AppApi | null>(null);
@@ -116,8 +125,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     (async () => {
       try {
-        const s = await loadSettings();
+        const { settings: s, problems } = await loadSettingsChecked();
         setSettings(s);
+        if (problems.length > 0) {
+          setError(problems.join(" "));
+          await saveKey(SETTINGS_KEY, s);
+        }
         const vault = await loadVault();
         setPhase(vault ? "unlock" : "setup");
       } catch (e) {
@@ -235,15 +248,41 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [startRuntime],
   );
 
+  /**
+   * Decrypt the vault, under the wrong-password wait: while a wait runs the
+   * password is not even checked, a wrong one is counted (the count is stored,
+   * so restarting the app does not reset it) and the right one clears it.
+   * Every password check goes through here: unlock, reveal and change.
+   */
+  const openVault = useCallback(async (password: string) => {
+    const wait = await passwordWaitMs();
+    if (wait > 0) throw new Error(`Too many wrong passwords. Try again in ${describeWait(wait)}.`);
+    const blob = await loadVault();
+    if (!blob) throw new Error("No wallet found");
+    try {
+      const payload = await decryptPayload(blob, password);
+      await recordRightPassword();
+      return payload;
+    } catch (e) {
+      if (e instanceof Error && e.message.includes("Incorrect password")) {
+        const next = await recordWrongPassword();
+        throw new Error(
+          next > 0
+            ? `Incorrect password. Too many wrong passwords: try again in ${describeWait(next)}.`
+            : "Incorrect password",
+        );
+      }
+      throw e;
+    }
+  }, []);
+
   const unlock = useCallback(
     async (password: string) => {
-      const blob = await loadVault();
-      if (!blob) throw new Error("No wallet found");
-      const payload = await decryptPayload(blob, password);
+      const payload = await openVault(password);
       const s = await loadSettings();
       await startRuntime(payload.mnemonic, payload.coinType, s);
     },
-    [startRuntime],
+    [openVault, startRuntime],
   );
 
   const lock = useCallback(() => {
@@ -259,6 +298,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // The caller must confirm the user holds the 12-word recovery phrase.
       teardown();
       await removeKey(VAULT_KEY);
+      await recordRightPassword(); // the wait belonged to the erased wallet
       const s: Settings = {
         network: "mainnet",
         customEndpoint: "",
@@ -296,13 +336,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!assessment.ok) {
         throw new Error(assessment.message ?? "Password rejected");
       }
-      const blob = await loadVault();
-      if (!blob) throw new Error("No wallet found");
-      const payload = await decryptPayload(blob, oldPassword);
+      const payload = await openVault(oldPassword);
       const fresh = await encryptPayload(payload, newPassword);
       await saveKey(VAULT_KEY, fresh);
     },
-    [],
+    [openVault],
   );
 
   const refresh = useCallback(async () => {
@@ -374,12 +412,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [doRescan],
   );
 
-  const revealMnemonic = useCallback(async (password: string) => {
-    const blob = await loadVault();
-    if (!blob) throw new Error("No wallet found");
-    const payload = await decryptPayload(blob, password);
-    return payload.mnemonic;
-  }, []);
+  const revealMnemonic = useCallback(
+    async (password: string) => (await openVault(password)).mnemonic,
+    [openVault],
+  );
   // ---- auto-lock ------------------------------------------------------------
   useEffect(() => {
     if (phase !== "ready" || settings.autoLockMinutes <= 0) return;
@@ -428,6 +464,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       prepareTransfer,
       broadcastPayment,
       revealMnemonic,
+      passwordWaitMs,
     }),
     [
       phase,
@@ -462,7 +499,8 @@ export function friendly(e: unknown): string {
     if (m.includes("min relay fee")) return "Transaction rejected: fee below the network minimum.";
     if (m.includes("Not enough money") || m.toLowerCase().includes("insufficient"))
       return "Not enough confirmed RXD to cover amount + fee.";
-    if (m.includes("Incorrect password")) return "Incorrect password";
+    // Keep any wait that follows ("…: try again in 30 seconds").
+    if (m.startsWith("Incorrect password")) return m;
     if (m.includes("WebSocket") || m.includes("fetch failed") || m.includes("connect"))
       return `Network error: ${m}`;
     if (m.length <= 160) return m;

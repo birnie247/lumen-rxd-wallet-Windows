@@ -7,17 +7,19 @@ const services = vi.hoisted(() => [] as any[]);
 
 vi.mock("../lib/store", () => {
   const data = new Map<string, unknown>([["vault", { v: 1 }]]);
+  const settings = () => ({
+    network: "mainnet",
+    customEndpoint: "",
+    receiveIndex: 0,
+    autoLockMinutes: 15,
+    ...(data.get("settings") as object),
+  });
   return {
     VAULT_KEY: "vault",
     SETTINGS_KEY: "settings",
     loadVault: async () => data.get("vault") ?? null,
-    loadSettings: async () => ({
-      network: "mainnet",
-      customEndpoint: "",
-      receiveIndex: 0,
-      autoLockMinutes: 15,
-      ...(data.get("settings") as object),
-    }),
+    loadSettings: async () => settings(),
+    loadSettingsChecked: async () => ({ settings: settings(), problems: [] }),
     loadKey: async (k: string) => data.get(k),
     saveKey: async (k: string, v: unknown) => void data.set(k, v),
     removeKey: async (k: string) => void data.delete(k),
