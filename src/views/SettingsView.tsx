@@ -106,7 +106,7 @@ export function SettingsView() {
       {/* Behavior */}
       <section className="rounded-2xl border border-line bg-card p-5">
         <h2 className="mb-4 text-[14px] font-semibold">Behavior</h2>
-        <Field label="Auto-lock after inactivity">
+        <Field label="Auto-lock after inactivity" hint="Always locks on sleep and screen lock">
           <select
             className={inputCls}
             value={String(settings.autoLockMinutes)}

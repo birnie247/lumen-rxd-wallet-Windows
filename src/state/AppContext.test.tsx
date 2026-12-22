@@ -5,6 +5,7 @@ import { TEST_MNEMONIC } from "../test/fixtures";
 
 const services = vi.hoisted(() => [] as any[]);
 
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("../lib/store", () => {
   const data = new Map<string, unknown>([["vault", { v: 1 }]]);
   const settings = () => ({

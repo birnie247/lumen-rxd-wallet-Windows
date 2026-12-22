@@ -21,6 +21,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     throw new Error(`unexpected command ${cmd}`);
   },
 }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("../lib/crypto", () => ({
   decryptPayload: async (_blob: unknown, password: string) => {
     if (password !== RIGHT) throw new Error("Incorrect password");
