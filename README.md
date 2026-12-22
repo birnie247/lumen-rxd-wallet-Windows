@@ -36,6 +36,7 @@ down with a strict CSP.
 **Sending & receiving**
 - QR code + copy for any receive address
 - Send RXD to an address **or a WAVE name** (resolved via the Radiant API)
+- Every RXD or token payment is reviewed, then confirmed with the wallet password
 - Ref-safe UTXO selection — token-bearing UTXOs are never spent as funding,
   so Glyph assets cannot be burned by accident
 - Multi-address signing (per-input keys); change returns to your latest
@@ -253,7 +254,7 @@ UI path can bypass it:
 | No composition rules | none enforced — guidance only |
 | Blocklist of common/breached/expected secrets | ~90 entry local list + app/coin vocabulary, repeated characters, simple sequences & keyboard walks |
 | Offer guidance, allow paste | live checklist and suggestions; paste and password managers work normally |
-| Limit failed attempts (§5.1.1.2) | three free tries, then 30 s doubling to 15 min; stored with the wallet, so restarting does not reset it; covers unlock, reveal phrase and change password |
+| Limit failed attempts (§5.1.1.2) | three free tries, then 30 s doubling to 15 min; stored with the wallet, so restarting does not reset it; covers unlock, sending, reveal phrase and change password |
 | Adequate KDF work factor | PBKDF2-SHA256 @ 600,000 iterations, unique salt, AES-256-GCM |
 
 Vaults created by older builds keep working: each vault stores the iteration

@@ -1,10 +1,11 @@
 /**
  * Send RXD: recipient (address or WAVE name), amount, then a review of the
- * signed transaction (its exact fee and change) before it is broadcast.
+ * signed transaction (its exact fee and change) and the wallet password before
+ * it is broadcast.
  */
 import { useMemo, useRef, useState } from "react";
 import { rxdToPhotons, photonsToRxd } from "@radiant-core/sdk";
-import { useApp, friendly } from "../state/AppContext";
+import { useApp, friendly, NotSentError } from "../state/AppContext";
 import type { PaymentPlan } from "../lib/walletService";
 import { checkAddress } from "../lib/address";
 import { lookupWave } from "../lib/wave";
@@ -20,6 +21,7 @@ import {
   Spinner,
   CheckIcon,
 } from "../components/ui";
+import { PasswordConfirm } from "../components/PasswordConfirm";
 import { openExternal, explorerTxUrl } from "../lib/explorer";
 
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{26,60}$/;
@@ -143,20 +145,21 @@ export function SendPanel() {
     }
   };
 
-  const doSend = async () => {
+  const doSend = async (password: string) => {
     if (!plan) return;
     setSending(true);
     setSendError(null);
     try {
-      setResult(await broadcastPayment(plan));
+      setResult(await broadcastPayment(plan, password));
     } catch (e) {
+      if (e instanceof NotSentError) throw e; // shown on the review, which stays open
       setSendError(
         `Broadcast failed: ${friendly(e)}. The payment may still have reached the network, so the wallet checks for it before you can send again.`,
       );
     } finally {
       setSending(false);
-      setPlan(null);
     }
+    setPlan(null);
   };
 
   return (
@@ -280,7 +283,7 @@ function ConfirmSend({
   viaWave: string | null;
   busy: boolean;
   onBack: () => void;
-  onConfirm: () => void;
+  onConfirm: (password: string) => Promise<void>;
 }) {
   const toOwnAddress = plan.outputs[0]?.own ?? false;
   return (
@@ -303,15 +306,7 @@ function ConfirmSend({
           This is one of your own addresses. The RXD stays in this wallet, minus the network fee.
         </p>
       )}
-      <div className="mt-5 flex justify-end gap-2">
-        <Button variant="ghost" onClick={onBack} disabled={busy}>
-          Back
-        </Button>
-        <Button onClick={onConfirm} busy={busy}>
-          <SendIcon size={15} />
-          Broadcast
-        </Button>
-      </div>
+      <PasswordConfirm action="Broadcast" busy={busy} onBack={onBack} onConfirm={onConfirm} />
       <p className="mt-3 text-[11px] leading-relaxed text-faint">
         Blockchain transactions are irreversible. Double-check the recipient before broadcasting.
       </p>
