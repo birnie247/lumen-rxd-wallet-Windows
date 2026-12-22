@@ -27,7 +27,7 @@ down with a strict CSP.
   derived address, its balance, transaction count and derivation path
 - Password-protected vault: PBKDF2-SHA256 (600,000 iterations) → AES-256-GCM,
   stored locally; auto-lock after a configurable idle period, and always when
-  the computer goes to sleep or its screen is locked
+  the computer goes to sleep, its screen is locked or you switch users
 - Password policy follows **NIST SP 800-63B**: ≥12 characters (above the
   8-character NIST floor), no forced character classes, blocked
   common/breached/pattern passwords, and rate-limited unlock attempts — with
@@ -151,8 +151,8 @@ and the in-app `src/assets/radiant-mark.png`.
 - The Rust side is deliberately thin: `src-tauri/src/lib.rs` registers the
   opener and single-instance plugins and a navigation guard,
   `src-tauri/src/storage.rs` reads and writes `wallet.json`, and
-  `src-tauri/src/lock_signal.rs` tells the page when the computer goes to sleep
-  or its screen is locked. Only that last part differs between macOS and
+  `src-tauri/src/lock_signal.rs` tells the page when the computer goes to
+  sleep, locks or switches users. Only that last part differs between macOS and
   Windows; the rest of the security-critical surface is the same code.
 - `src/shims.ts` must stay the first import — it installs the `Buffer`,
   `process` and `global` shims that radiantjs expects in a browser context.
@@ -192,7 +192,7 @@ src/
 src-tauri/
   src/lib.rs               # Tauri entry (opener, single instance, navigation guard)
   src/storage.rs           # wallet.json: fixed path, named keys, atomic saves
-  src/lock_signal.rs       # sleep and screen lock, reported to the page
+  src/lock_signal.rs       # sleep, screen lock and user switch: tells the page
   tauri.conf.json          # window, CSP, bundle metadata
   icons/                   # radiant mark + generated icon sets
 scripts/make-icons.mjs     # icon pipeline (sharp + iconutil)

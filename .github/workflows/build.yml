@@ -53,7 +53,7 @@ jobs:
         run: npm run tauri build
 
       # After the build: compiling the crate embeds dist/, which the build makes.
-      - name: Run the Rust tests (wallet file storage)
+      - name: Run the Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Name the portable binary (version + portable)
@@ -120,7 +120,7 @@ jobs:
             codesign --verify --verbose=2 "$RUNNER_TEMP/program-file"
           done
 
-      - name: Run the Rust tests (wallet file storage)
+      - name: Run the Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Name the DMG (version + macOS)

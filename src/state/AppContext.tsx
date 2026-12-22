@@ -483,9 +483,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [phase, settings.autoLockMinutes, lock]);
 
   // ---- lock with the computer -----------------------------------------------
-  // Rust sends this when the computer goes to sleep or its screen is locked
-  // (lock_signal.rs). It applies whatever the auto-lock setting: "Never" is
-  // about inactivity.
+  // Rust sends this when the computer goes to sleep, its screen is locked or
+  // another user is switched to (lock_signal.rs). It applies whatever the
+  // auto-lock setting: "Never" is about inactivity.
   useEffect(() => {
     const listening = listen("lock-wallet", () => {
       // Only an open wallet: on Setup, lock() would ask for the password of a
