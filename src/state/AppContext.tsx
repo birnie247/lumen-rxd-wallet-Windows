@@ -15,6 +15,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { HDWallet, type NetworkName } from "@radiant-core/sdk";
 import { decryptPayload, encryptPayload, type VaultBlob } from "../lib/crypto";
 import { assessPassword } from "../lib/password";
@@ -480,6 +481,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       clearInterval(iv);
     };
   }, [phase, settings.autoLockMinutes, lock]);
+
+  // ---- lock with the computer -----------------------------------------------
+  // Rust sends this when the computer goes to sleep or its screen is locked
+  // (lock_signal.rs). It applies whatever the auto-lock setting: "Never" is
+  // about inactivity.
+  useEffect(() => {
+    const listening = listen("lock-wallet", () => {
+      // Only an open wallet: on Setup, lock() would ask for the password of a
+      // wallet that does not exist.
+      if (mnemonicRef.current) lock();
+    });
+    return () => void listening.then((stop) => stop());
+  }, [lock]);
 
   const api = useMemo<AppApi>(
     () => ({

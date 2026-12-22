@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     return undefined;
   }),
 }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("../lib/walletService", () => ({ WalletService: class {} }));
 
 import { AppProvider, useApp } from "./AppContext";

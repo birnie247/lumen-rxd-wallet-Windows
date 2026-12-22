@@ -1,3 +1,4 @@
+mod lock_signal;
 mod storage;
 
 use tauri::Manager;
@@ -51,6 +52,7 @@ pub fn run() {
             // The folder tauri-plugin-store used, so existing wallets open as before.
             let dir = app.path().app_data_dir()?;
             app.manage(storage::WalletFile::new(&dir));
+            lock_signal::watch(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
