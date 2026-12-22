@@ -8,9 +8,11 @@ const app = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 vi.mock("../state/AppContext", () => ({
   useApp: () => app.current,
   friendly: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  NotSentError: class NotSentError extends Error {},
 }));
 vi.mock("../lib/explorer", () => ({ openExternal: vi.fn(), explorerTxUrl: () => "" }));
 
+import { NotSentError } from "../state/AppContext";
 import { TokensView } from "./TokensView";
 
 afterEach(cleanup);
@@ -69,12 +71,34 @@ describe("TokensView", () => {
     expect(screen.getByText(OTHER_ADDRESS)).toBeTruthy();
     expect(broadcastPayment).not.toHaveBeenCalled();
 
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "pw" } });
     fireEvent.click(screen.getByText("Confirm transfer"));
-    await waitFor(() => expect(broadcastPayment).toHaveBeenCalledWith(plan));
+    await waitFor(() => expect(broadcastPayment).toHaveBeenCalledWith(plan, "pw"));
 
     // The token is gone from the next scan; the confirmation must stay up.
     setApp({ scan: { tokens: [], utxos: [] }, prepareTransfer, broadcastPayment });
     view.rerender(<TokensView />);
     expect(await screen.findByText(plan.txid)).toBeTruthy();
+  });
+
+  it("needs the password to transfer, and keeps the review open when it is wrong", async () => {
+    const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft };
+    const broadcastPayment = vi.fn().mockRejectedValue(new NotSentError("Incorrect password"));
+    setApp({ prepareTransfer: vi.fn().mockResolvedValue(plan), broadcastPayment });
+    render(<TokensView />);
+    fireEvent.click(screen.getByText("Transfer"));
+    fireEvent.change(screen.getByPlaceholderText("1… or a WAVE name"), {
+      target: { value: OTHER_ADDRESS },
+    });
+    fireEvent.click(screen.getByText("Review"));
+    const password = await screen.findByLabelText("Password");
+    const send = screen.getByRole("button", { name: "Confirm transfer" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+
+    fireEvent.change(password, { target: { value: "wrong" } });
+    fireEvent.click(send);
+    expect(await screen.findByText("Incorrect password")).toBeTruthy();
+    expect(screen.getByText("Confirm FT transfer")).toBeTruthy();
+    expect(screen.queryByText(/may still have reached the network/)).toBeNull();
   });
 });

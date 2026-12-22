@@ -91,7 +91,7 @@ async function unlocked() {
 async function failedBroadcast(api: { current: ReturnType<typeof useApp> }) {
   await act(async () => {
     const plan = await api.current.prepareSend("1y", 1n);
-    await api.current.broadcastPayment(plan).catch(() => undefined);
+    await api.current.broadcastPayment(plan, RIGHT).catch(() => undefined);
   });
 }
 

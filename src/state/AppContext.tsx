@@ -83,15 +83,22 @@ interface AppApi {
   prepareSend: (to: string, amount: bigint) => Promise<PaymentPlan>;
   /** Build and sign a token transfer for review; nothing is broadcast. */
   prepareTransfer: (token: TokenHolding, to: string) => Promise<TokenTransferPlan>;
-  /** Broadcast a payment or token transfer that was reviewed. */
+  /**
+   * Check the password, then broadcast a payment or token transfer that was
+   * reviewed. Throws NotSentError when it stopped before the broadcast.
+   */
   broadcastPayment: (
     plan: PaymentPlan | TokenTransferPlan,
+    password: string,
   ) => Promise<{ txid: string; fee: bigint }>;
   /** Verify the vault password and return the recovery phrase (Settings → backup). */
   revealMnemonic: (password: string) => Promise<string>;
   /** How long until a password may be tried again, after too many wrong ones (0 = now). */
   passwordWaitMs: () => Promise<number>;
 }
+
+/** A payment stopped before it was broadcast: nothing was sent. */
+export class NotSentError extends Error {}
 
 const Ctx = createContext<AppApi | null>(null);
 
@@ -280,7 +287,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * Decrypt the vault, under the wrong-password wait: while a wait runs the
    * password is not even checked, a wrong one is counted (the count is stored,
    * so restarting the app does not reset it) and the right one clears it.
-   * Every password check goes through here: unlock, reveal and change.
+   * Every password check goes through here: unlock, send, reveal and change.
    */
   const openVault = useCallback(async (password: string) => {
     const wait = await passwordWaitMs();
@@ -440,9 +447,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const broadcastPayment = useCallback(
-    async (plan: PaymentPlan | TokenTransferPlan) => {
+    async (plan: PaymentPlan | TokenTransferPlan, password: string) => {
+      try {
+        await openVault(password);
+      } catch (e) {
+        throw new NotSentError(e instanceof Error ? e.message : String(e));
+      }
+      // Read after the check: the wallet may have locked while it ran.
       const svc = serviceRef.current;
-      if (!svc) throw new Error("Wallet is locked");
+      if (!svc) throw new NotSentError("Wallet is locked");
       let txid: string;
       try {
         txid = await svc.broadcastPayment(plan);
@@ -453,7 +466,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       void doRescan();
       return { txid, fee: plan.fee };
     },
-    [doRescan],
+    [openVault, doRescan],
   );
 
   const revealMnemonic = useCallback(

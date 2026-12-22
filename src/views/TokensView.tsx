@@ -1,11 +1,12 @@
 /**
  * Glyph tokens (FT / NFT) discovered from this wallet's token indexes, with a
- * transfer flow that shows the signed transaction for review before it is
- * broadcast. Token-bearing UTXOs are never used as RXD funding (ref-safe
- * selection) so viewing/transferring here can't burn anything.
+ * transfer flow that shows the signed transaction for review, and asks for the
+ * wallet password, before it is broadcast. Token-bearing UTXOs are never used
+ * as RXD funding (ref-safe selection) so viewing/transferring here can't burn
+ * anything.
  */
 import { useRef, useState } from "react";
-import { useApp, friendly } from "../state/AppContext";
+import { useApp, friendly, NotSentError } from "../state/AppContext";
 import { lookupWave } from "../lib/wave";
 import type { TokenHolding, TokenTransferPlan } from "../lib/walletService";
 import { checkAddress } from "../lib/address";
@@ -23,6 +24,7 @@ import {
   SendIcon,
   Spinner,
 } from "../components/ui";
+import { PasswordConfirm } from "../components/PasswordConfirm";
 import { openExternal, explorerTxUrl } from "../lib/explorer";
 
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{26,60}$/;
@@ -167,13 +169,14 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
     }
   };
 
-  const confirm = async () => {
+  const confirm = async (password: string) => {
     if (!plan) return;
     setBusy(true);
     setError(null);
     try {
-      setDone((await broadcastPayment(plan)).txid);
+      setDone((await broadcastPayment(plan, password)).txid);
     } catch (e) {
+      if (e instanceof NotSentError) throw e; // shown on the review, which stays open
       setError(
         `Broadcast failed: ${friendly(e)}. The transfer may still have reached the network, so the wallet checks for it before you can send again.`,
       );
@@ -237,20 +240,12 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
             <dd className="text-right">{`${fmtRxd(plan.fee)} RXD`}</dd>
           </div>
         </dl>
-        {error && (
-          <div className="mt-3">
-            <ErrorNote text={error} onDismiss={() => setError(null)} />
-          </div>
-        )}
-        <div className="mt-5 flex justify-end gap-2">
-          <Button variant="ghost" onClick={() => setPlan(null)} disabled={busy}>
-            Back
-          </Button>
-          <Button onClick={() => void confirm()} busy={busy}>
-            <SendIcon size={15} />
-            Confirm transfer
-          </Button>
-        </div>
+        <PasswordConfirm
+          action="Confirm transfer"
+          busy={busy}
+          onBack={() => setPlan(null)}
+          onConfirm={confirm}
+        />
         <p className="mt-3 text-[11px] leading-relaxed text-faint">
           Token transfers are irreversible. Double-check the recipient before confirming.
         </p>

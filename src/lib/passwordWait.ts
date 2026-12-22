@@ -1,8 +1,8 @@
 /**
  * A wait after wrong passwords, as in the Android wallet: three free tries,
  * then 30 seconds, doubling up to 15 minutes. It is stored with the wallet, so
- * closing the app does not reset it; the right password does. It applies to
- * every place that checks the password (unlock, reveal phrase, change password).
+ * closing the app does not reset it; the right password does. It applies to every
+ * place that checks the password (unlock, send, reveal phrase, change password).
  *
  * It slows guessing through the app only. Someone holding the wallet file can
  * guess offline, which PBKDF2 (600,000 iterations) and the 12-character minimum
