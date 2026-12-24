@@ -15,8 +15,8 @@ options are documented below.
    git push -u origin main
    ```
 
-3. Pushing to `main` (or any `v*` tag, or via *Actions → Build → Run
-   workflow*) starts the build pipeline:
+3. Pushing a `v*` tag, or *Actions → Build → Run workflow*, starts the
+   build pipeline (a push to `main` alone does not):
    - `windows` job (windows-latest): Rust MSVC + Node 22 → `tauri build`
    - `macos` job (macos-latest): builds the `.dmg` too
 4. When the run is green, open the run summary page and download the
