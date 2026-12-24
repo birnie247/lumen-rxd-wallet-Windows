@@ -533,7 +533,10 @@ describe("the guard on a payment being sent", () => {
     // The newer one is still with the server: the review waits for it.
     expect(svc.paymentKnown).not.toHaveBeenCalled();
     expect(second.ended).toBe(false);
-    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: { txid: NEWER.txid, coin: NEWER.coin } });
+    // Both spend the same coin, so the newer one's record keeps the older one's ID.
+    expect(disk.get("unsettledPayment")).toEqual({
+      [KEY]: { txid: NEWER.txid, coin: NEWER.coin, earlier: [PLAN.txid] },
+    });
 
     await act(async () => {
       out.sending = false;
@@ -542,7 +545,8 @@ describe("the guard on a payment being sent", () => {
       await second.done;
     });
     expect(second.outcome).toBeInstanceOf(EarlierPaymentSentError);
-    expect(svc.paymentKnown.mock.calls).toEqual([[NEWER.txid]]);
+    // Asked about in the order they were sent, and the server has the older one.
+    expect(svc.paymentKnown.mock.calls).toEqual([[PLAN.txid]]);
   });
 
   it("keeps the older payment's marker when the newer send ends first", async () => {
@@ -648,8 +652,9 @@ describe("a payment that got no clear answer", () => {
     api = await unlocked();
     svc.paymentKnown = vi.fn(async () => false);
     expect(await review(api)).toBe(PLAN);
-    expect(svc.paymentKnown.mock.calls).toEqual([[PLAN.txid]]);
-    expect(disk.has("unsettledPayment")).toBe(false); // never seen, and its coin is gone with no trace of it: forgotten
+    // Never seen, its coin gone with no trace of it, and never seen when asked once more: forgotten.
+    expect(svc.paymentKnown.mock.calls).toEqual([[PLAN.txid], [PLAN.txid]]);
+    expect(disk.has("unsettledPayment")).toBe(false);
   });
 
   it("tells the user the earlier payment went out, and forgets it only when told to", async () => {
@@ -730,7 +735,8 @@ describe("a payment that got no clear answer", () => {
     expect(disk.get("unsettledPayment")).toEqual({ ...others, [`testnet.${FIRST}`]: RECORD });
     svc.paymentKnown.mockResolvedValue(false);
     expect(await review(api)).toBe(PLAN);
-    expect(svc.paymentKnown.mock.calls).toEqual([[PLAN.txid]]);
+    // Asked about its own payment only: when reviewing, and once more before forgetting it.
+    expect(svc.paymentKnown.mock.calls).toEqual([[PLAN.txid], [PLAN.txid]]);
     expect(disk.get("unsettledPayment")).toEqual(others);
   });
 
@@ -822,9 +828,11 @@ describe("an earlier payment the server has never seen", () => {
     expect(plan.coin).toBe(coin(SMALL));
     // The earlier payment stays on record until this one is sent...
     expect(disk.get("unsettledPayment")).toEqual({ [KEY]: EARLIER });
-    // ...and then this one is, with the same coin.
+    // ...and then this one is, with the same coin, and the earlier one with it.
     await confirm(api, plan);
-    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: { txid: plan.txid, coin: coin(SMALL) } });
+    expect(disk.get("unsettledPayment")).toEqual({
+      [KEY]: { txid: plan.txid, coin: coin(SMALL), earlier: [T1] },
+    });
   });
 
   it("makes a third payment conflict with both earlier ones", async () => {
@@ -840,10 +848,13 @@ describe("an earlier payment the server has never seen", () => {
     await act(() => api.current.refresh());
     const second = await planFor(api, RXD / 4n);
     await confirm(api, second);
-    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: { txid: second.txid, coin: coin(SMALL) } });
+    expect(disk.get("unsettledPayment")).toEqual({
+      [KEY]: { txid: second.txid, coin: coin(SMALL), earlier: [first.txid] },
+    });
     const third = await planFor(api, 2n * RXD);
 
-    expect(svc.paymentKnown.mock.calls).toEqual([[first.txid], [second.txid]]);
+    // Asked about the first before the second review, and about both before the third.
+    expect(svc.paymentKnown.mock.calls).toEqual([[first.txid], [first.txid], [second.txid]]);
     expect(third.coin).toBe(coin(SMALL));
     // Three payments, and each spends that coin: no two of them can confirm.
     expect(new Set([first.txid, second.txid, third.txid]).size).toBe(3);
@@ -852,6 +863,11 @@ describe("an earlier payment the server has never seen", () => {
       [coin(SMALL)],
       [coin(SMALL), coin(LARGE)],
     ]);
+    // And all three are on record once the third is sent.
+    await confirm(api, third);
+    expect(disk.get("unsettledPayment")).toEqual({
+      [KEY]: { txid: third.txid, coin: coin(SMALL), earlier: [first.txid, second.txid] },
+    });
   });
 
   it("says the earlier payment went out when its coin is gone and the history lists it", async () => {
@@ -950,5 +966,143 @@ describe("an earlier payment the server has never seen", () => {
     await act(() => api.current.prepareTransfer(token as never, OTHER_ADDRESS));
     expect(svc.buildTokenTransfer.mock.calls).toEqual([[[LARGE, SMALL], token, OTHER_ADDRESS, coin(SMALL)]]);
     expect(disk.get("unsettledPayment")).toEqual({ [KEY]: EARLIER });
+  });
+
+  /** A second payment on the same coin, after T1: both are on record, and neither was answered. */
+  const P2 = "f2".repeat(32);
+  const BOTH = { txid: P2, coin: coin(SMALL), earlier: [T1] };
+  /** The server has the payments `known`, and has never seen any other. */
+  const serverHas = (...known: string[]) =>
+    svc.paymentKnown.mockImplementation(async (txid: string) => known.includes(txid));
+
+  it("remembers the first payment when a second is tried on its coin, and says it went out when the server catches up", async () => {
+    disk.set("unsettledPayment", { [KEY]: EARLIER });
+    svc.scan.mockResolvedValue(scanOf([LARGE, SMALL]));
+    const api = await unlocked();
+    // The second payment is built on the first one's coin, and gets no answer either.
+    const second = await planFor(api, RXD / 2n);
+    await confirm(api, second);
+    const both = { txid: second.txid, coin: coin(SMALL), earlier: [T1] };
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: both });
+
+    // The server catches up, and has the first payment. It has never seen the second.
+    serverHas(T1);
+    svc.paymentKnown.mockClear();
+    svc.buildPayment.mockClear();
+    const error = await review(api, OTHER_ADDRESS, RXD / 2n);
+    expect(error).toBeInstanceOf(EarlierPaymentSentError);
+    expect((error as EarlierPaymentSentError).txid).toBe(T1);
+    expect((error as Error).message).toBe(wentOut(T1));
+    expect(svc.paymentKnown.mock.calls).toEqual([[T1]]);
+    expect(svc.buildPayment).not.toHaveBeenCalled();
+
+    // On record until the user has been told. Then all of it goes: the second
+    // payment spends the same coin, so it cannot have gone out as well.
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: both });
+    await act(() => api.current.forgetEarlierPayment("ee".repeat(32))); // not one on record
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: both });
+    await act(() => api.current.forgetEarlierPayment(T1));
+    expect(disk.has("unsettledPayment")).toBe(false);
+  });
+
+  it("says the first payment went out when its coin is gone and the history lists it, although a later one is on record", async () => {
+    disk.set("unsettledPayment", { [KEY]: BOTH });
+    svc.scan
+      .mockResolvedValueOnce(scanOf([LARGE, SMALL]))
+      .mockResolvedValue(scanOf([LARGE], ["77".repeat(32), T1]));
+    const api = await unlocked();
+    const error = await review(api, OTHER_ADDRESS, RXD / 2n);
+    expect(error).toBeInstanceOf(EarlierPaymentSentError);
+    expect((error as EarlierPaymentSentError).txid).toBe(T1);
+    // Never seen, either of them, when the server was asked: the history says it.
+    expect(svc.paymentKnown.mock.calls).toEqual([[T1], [P2]]);
+    expect(svc.buildPayment).not.toHaveBeenCalled();
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: BOTH });
+  });
+
+  it("asks once more before it forgets, and finds a payment that arrived in between", async () => {
+    disk.set("unsettledPayment", { [KEY]: EARLIER });
+    // Never seen. Then its coin is gone, while the history does not list it yet. Asked again, the server has it.
+    svc.paymentKnown.mockResolvedValueOnce(false).mockResolvedValue(true);
+    svc.scan.mockResolvedValueOnce(scanOf([LARGE, SMALL])).mockResolvedValue(scanOf([LARGE], ["77".repeat(32)]));
+    const api = await unlocked();
+    const error = await review(api, OTHER_ADDRESS, RXD / 2n);
+    expect(error).toBeInstanceOf(EarlierPaymentSentError);
+    expect((error as EarlierPaymentSentError).txid).toBe(T1);
+    expect(svc.paymentKnown.mock.calls).toEqual([[T1], [T1]]);
+    expect(svc.buildPayment).not.toHaveBeenCalled();
+    // On record until the user has been told.
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: EARLIER });
+    await act(() => api.current.forgetEarlierPayment(T1));
+    expect(disk.has("unsettledPayment")).toBe(false);
+  });
+
+  it("forgets every payment on a coin that something else spent, once the server has been asked about each again", async () => {
+    disk.set("unsettledPayment", { [KEY]: BOTH });
+    svc.scan.mockResolvedValueOnce(scanOf([SMALL])).mockResolvedValue(scanOf([LARGE], ["77".repeat(32)]));
+    const api = await unlocked();
+    const plan = await planFor(api, RXD / 2n);
+    expect(svc.paymentKnown.mock.calls).toEqual([[T1], [P2], [T1], [P2]]);
+    expect(disk.has("unsettledPayment")).toBe(false);
+    expect(spentBy(plan.hex)).toEqual([coin(LARGE)]);
+  });
+
+  it("decides nothing while the server cannot say of one of them, the first time or the second", async () => {
+    disk.set("unsettledPayment", { [KEY]: BOTH });
+    svc.scan.mockResolvedValueOnce(scanOf([LARGE, SMALL])).mockResolvedValue(scanOf([LARGE], ["77".repeat(32)]));
+    const api = await unlocked();
+    // It cannot say of the first payment, though it has never seen the later one.
+    svc.paymentKnown.mockImplementation(async (txid: string) => {
+      if (txid === T1) throw new Error("Request timed out");
+      return false;
+    });
+    expect(((await review(api, OTHER_ADDRESS, RXD / 2n)) as Error).message).toMatch(/timed out/);
+    expect(svc.scan).toHaveBeenCalledTimes(1); // when the wallet was unlocked: no refresh
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: BOTH });
+
+    // Never seen, both; the coin is gone and neither is listed; asked again, it cannot say of the later one.
+    let asked = 0;
+    svc.paymentKnown.mockImplementation(async () => {
+      if (++asked === 4) throw new Error("Request timed out");
+      return false;
+    });
+    expect(((await review(api, OTHER_ADDRESS, RXD / 2n)) as Error).message).toMatch(/timed out/);
+    expect(asked).toBe(4);
+    expect(svc.buildPayment).not.toHaveBeenCalled();
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: BOTH });
+  });
+
+  it("keeps at most eight earlier payments", async () => {
+    // Nine payments on the coin, none answered: the eight before, and the latest.
+    const nine = "123456789".split("").map((digit) => digit.repeat(64));
+    disk.set("unsettledPayment", { [KEY]: { txid: nine[8], coin: coin(SMALL), earlier: nine.slice(0, 8) } });
+    svc.scan.mockResolvedValue(scanOf([LARGE, SMALL]));
+    const api = await unlocked();
+    const tenth = await planFor(api, RXD / 2n);
+    // The server was asked about every one of them, the oldest first.
+    expect(svc.paymentKnown.mock.calls).toEqual(nine.map((txid) => [txid]));
+    expect(spentBy(tenth.hex)).toEqual([coin(SMALL)]);
+    await confirm(api, tenth);
+    // The newest eight stay on record with the tenth. The oldest is let go.
+    expect(disk.get("unsettledPayment")).toEqual({
+      [KEY]: { txid: tenth.txid, coin: coin(SMALL), earlier: nine.slice(1) },
+    });
+  });
+
+  it("forgets every payment on the coin when the server answers for the new one", async () => {
+    disk.set("unsettledPayment", { [KEY]: EARLIER });
+    svc.scan.mockResolvedValue(scanOf([LARGE, SMALL]));
+    const api = await unlocked();
+    const second = await planFor(api, RXD / 2n);
+    let whileSent: unknown;
+    svc.broadcastPayment.mockImplementation(async () => {
+      whileSent = disk.get("unsettledPayment");
+      return second.txid;
+    });
+    expect(await confirm(api, second)).toEqual({ txid: second.txid, fee: second.fee });
+    // On record with the first payment while it was being sent...
+    expect(whileSent).toEqual({ [KEY]: { txid: second.txid, coin: coin(SMALL), earlier: [T1] } });
+    // ...and it went out, so the first one, on the same coin, cannot.
+    expect(disk.has("unsettledPayment")).toBe(false);
   });
 });
