@@ -32,6 +32,15 @@ import {
 } from "../lib/store";
 import { resolveEndpoint } from "../lib/servers";
 import { clampReceiveIndex, MAX_RECEIVE_INDEX } from "../lib/settings";
+import {
+  addressesToAsk,
+  checkIsDue,
+  findOwnNames,
+  nextChange,
+  ownNamesEnabled,
+  shownNames,
+  type OwnName,
+} from "../lib/ownNames";
 
 /**
  * The txid of a payment whose broadcast failed. It may still have gone out,
@@ -69,6 +78,10 @@ interface AppApi {
   currentAddress: { address: string; path: string; index: number } | null;
   /** All derived receive addresses, index 0..receiveIndex. */
   addresses: { address: string; path: string; index: number; change: number }[] | null;
+  /** The names this wallet holds, as last confirmed and still shown; empty when there are none or the feature is off. */
+  ownNames: OwnName[];
+  /** Overview and Addresses call this when they open: a check of the names starts if one is due. */
+  checkOwnNames: () => void;
 
   createWallet: (mnemonic: string, password: string, coinType: number) => Promise<void>;
   unlock: (password: string) => Promise<void>;
@@ -101,6 +114,9 @@ interface AppApi {
 
 /** A payment stopped before it was broadcast: nothing was sent. */
 export class NotSentError extends Error {}
+
+/** One list for "no names", so that it is not a new value on every render. */
+const NO_NAMES: OwnName[] = [];
 
 const Ctx = createContext<AppApi | null>(null);
 
@@ -141,6 +157,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /** Numbers each scan: only the latest one started may update the screen. */
   const scanSeqRef = useRef(0);
   const lastActivityRef = useRef<number>(Date.now());
+  /** The scan on screen, for the names check, which runs outside a render. */
+  const scanRef = useRef<ScanResult | null>(null);
+  /** The names last confirmed, and when. In memory only: never saved. */
+  const [foundNames, setFoundNames] = useState<{ names: OwnName[]; at: number } | null>(null);
+  /** The names check: the one running, and how the last one ended. */
+  const namesCheckRef = useRef<{
+    running?: AbortController;
+    last?: { asked: string; at: number; ok: boolean };
+  }>({});
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -177,6 +202,63 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  // ---- the names this wallet holds ------------------------------------------
+  const stopNamesCheck = useCallback(() => {
+    namesCheckRef.current.running?.abort();
+    namesCheckRef.current.running = undefined;
+  }, []);
+
+  /**
+   * Ask which names the wallet holds, if a check is due. This sends the
+   * wallet's used addresses to a server, so it is called only when a scan was
+   * applied, a page opened, the feature was switched on or a check ended.
+   * Never call it from a timer.
+   */
+  const checkOwnNames = useCallback(() => {
+    const svc = serviceRef.current;
+    const known = scanRef.current;
+    const check = namesCheckRef.current;
+    if (!svc || !known || check.running || !ownNamesEnabled(settingsRef.current)) return;
+    // The settings say mainnet a moment before a testnet wallet is closed.
+    if (svc.network !== "mainnet") return;
+    const addresses = addressesToAsk(known.walletAddresses, svc.currentAddress.address);
+    const asked = addresses.join(",");
+    if (!checkIsDue(check.last, asked, Date.now())) return;
+    const running = new AbortController();
+    check.running = running;
+    findOwnNames(addresses, new Set(known.walletAddresses.map((a) => a.address)), {
+      signal: running.signal,
+    }).then(
+      (result) => {
+        // Stopped by a lock, another wallet or server, or a switch turned off.
+        if (running.signal.aborted) return;
+        const at = Date.now();
+        check.running = undefined;
+        check.last = { asked, at, ok: result.status === "ok" };
+        if (result.status === "ok") setFoundNames({ names: result.names, at });
+        // The addresses may have changed while it ran.
+        checkOwnNames();
+      },
+      () => {
+        /* it rejects only when it was stopped */
+      },
+    );
+  }, []);
+
+  // What is shown changes with time alone when a name expires or the names get
+  // too old. This timer only draws again; it must never start a check.
+  const [namesTick, setNamesTick] = useState(0);
+  const namesNow = useMemo(() => {
+    const now = Date.now();
+    return foundNames && { shown: shownNames(foundNames, now), next: nextChange(foundNames, now) };
+  }, [foundNames, namesTick]);
+  useEffect(() => {
+    if (!namesNow || namesNow.next === null) return;
+    const timer = setTimeout(() => setNamesTick((tick) => tick + 1), namesNow.next - Date.now());
+    return () => clearTimeout(timer);
+  }, [namesNow]);
+  const ownNames = namesNow && ownNamesEnabled(settings) ? namesNow.shown : NO_NAMES;
+
   const doRescan = useCallback(async () => {
     const svc = serviceRef.current;
     if (!svc) return;
@@ -187,14 +269,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setScanning(true);
     try {
       const result = await svc.scan();
-      if (current()) setScan(result);
+      if (current()) {
+        scanRef.current = result;
+        setScan(result);
+        checkOwnNames();
+      }
     } catch (e) {
       // The previous scan stays on screen: a failed refresh is not an empty wallet.
       if (current()) setError(`Couldn't refresh: ${friendly(e)}`);
     } finally {
       if (current()) setScanning(false);
     }
-  }, []);
+  }, [checkOwnNames]);
 
   const teardown = useCallback(() => {
     sessionRef.current += 1;
@@ -202,10 +288,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     serviceRef.current = null;
     mnemonicRef.current = null;
     probeDoneRef.current = false;
+    stopNamesCheck();
+    namesCheckRef.current = {};
+    setFoundNames(null); // clears its timer too
+    scanRef.current = null;
     setScan(null);
     setOnline(false);
     setScanning(false);
-  }, []);
+  }, [stopNamesCheck]);
 
   const startRuntime = useCallback(
     async (mnemonic: string, coinType: number, s: Settings) => {
@@ -358,7 +448,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const updateSettings = useCallback(
     async (patch: Partial<Settings>) => {
       const next = { ...settingsRef.current, ...patch };
+      const namesWereOn = ownNamesEnabled(settingsRef.current);
+      const namesOn = ownNamesEnabled(next);
+      // Now, not at the next render: a switch turned off holds from this moment.
+      settingsRef.current = next;
       setSettings(next);
+      if (!namesOn) stopNamesCheck();
       await saveKey(SETTINGS_KEY, next);
       // Network / endpoint / receiveIndex changes require a re-sync.
       if (
@@ -368,9 +463,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           patch.receiveIndex !== undefined)
       ) {
         await startRuntime(mnemonicRef.current, coinTypeRef.current, next);
+      } else if (namesOn && !namesWereOn) {
+        checkOwnNames();
       }
     },
-    [startRuntime],
+    [startRuntime, stopNamesCheck, checkOwnNames],
   );
 
   const changePassword = useCallback(
@@ -534,6 +631,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           address,
           change,
         })) ?? null,
+      ownNames,
+      checkOwnNames,
       createWallet,
       unlock,
       lock,
@@ -557,6 +656,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       online,
       error,
       clearError,
+      ownNames,
+      checkOwnNames,
       createWallet,
       unlock,
       lock,
