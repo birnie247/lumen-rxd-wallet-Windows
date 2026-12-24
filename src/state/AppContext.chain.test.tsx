@@ -857,6 +857,40 @@ describe("asking the second operator", () => {
     expect(fresh()).toEqual([true, false]);
   });
 
+  it("a row's check does not renew the quiet time", async () => {
+    await unlocked(row(1, 0));
+    await pass(BASE + 5); // 0:00: the second operator was asked, and the check ended verified
+    await wait(4 * MINUTE);
+    await newBlock(); // 4:00: in the quiet time, and no scan has shown the payment in this block yet
+    await wait(5_000);
+    await liveUpdate(row(1, BASE + 6)); // 4:05: its row's check, with the answer of 0:00
+    await pass(BASE + 6);
+    expect(fresh()).toEqual([true, false]);
+    await wait(4 * MINUTE - 5_000);
+    // 8:00: the quiet time ended at 5:00, so this block starts its own check, when any wallet would.
+    await newBlock();
+    expect(fresh()).toEqual([true, false, true]);
+    await pass(BASE + 7);
+    await wait(5_000);
+    // 8:05: a second payment, in that block. Its row's check has the answer of 8:00 to use.
+    await liveUpdate(row(2, BASE + 7), row(1, BASE + 6));
+    await wait(MINUTE);
+    expect(fresh()).toEqual([true, false, true, false]);
+  });
+
+  it("a check that does not end verified ends the quiet time, also a row's", async () => {
+    await unlocked(row(1, 0));
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    await liveUpdate(row(1, BASE + 1));
+    await pass(BASE + 5, [1]);
+    expect(fresh()).toEqual([true, false]);
+    // Two minutes after the check that asked afresh and ended verified: but the last check did not.
+    await wait(MINUTE);
+    await newBlock();
+    expect(fresh()).toEqual([true, false, true]);
+  });
+
   it("a block in the quiet time starts a row's check for a row left above the tip", async () => {
     await unlocked(row(1, BASE + 6));
     await pass(BASE + 5);

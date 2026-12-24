@@ -61,7 +61,10 @@ import {
 /** At most one notification in this time, however many payments arrive. */
 const ANNOUNCE_EVERY_MS = 60_000;
 
-/** The quiet time: a new block starts no check of its own within this time of one that ended verified. */
+/**
+ * The quiet time: a new block starts no check of its own within this time of a
+ * check that asked the second operator afresh and ended verified.
+ */
 const CHECK_EVERY_MS = 5 * 60_000;
 
 /** A check that Refresh did not ask for starts no sooner than this after the last one started. */
@@ -196,8 +199,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /** The number of the newest check asked for in this session; 0 before the first. */
   const checkSeqRef = useRef(0);
   const checkRunningRef = useRef(false);
-  /** When the last check ended, if it ended verified. */
-  const verifiedAtRef = useRef<number | null>(null);
+  /**
+   * When the quiet time began: the end of the last check that asked the second
+   * operator afresh and ended verified. Null before one, and from a check that
+   * did not end verified. A row's check that ends verified leaves it as it is:
+   * the second operator's answer it used is no newer than it was.
+   */
+  const quietSinceRef = useRef<number | null>(null);
   /** When the newest check of this session started. */
   const checkStartedAtRef = useRef(-Infinity);
   /** The check that is waiting for its minute to be up, if one is. */
@@ -359,7 +367,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       checkStartedAtRef.current = Date.now();
       // For a row above the last checked tip, this is the one further check.
       const further = rowAboveTip();
-      const result = await svc.checkChain(by !== "row" || replaced);
+      const fresh = by !== "row" || replaced;
+      const result = await svc.checkChain(fresh);
       // The session is over: what is in the refs belongs to the next one.
       if (session !== sessionRef.current) return;
       if (seq !== checkSeqRef.current) continue;
@@ -375,7 +384,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const rows = applySpv(rowsRef.current, snapshot);
       snapshotRef.current = snapshot;
       rowsRef.current = rows;
-      verifiedAtRef.current = snapshot && proven === checked ? Date.now() : null;
+      if (!snapshot || proven < checked) quietSinceRef.current = null;
+      else if (fresh) quietSinceRef.current = Date.now();
       leftAboveRef.current = further && rowAboveTip();
       setChain(result);
       setProofs(snapshot && { checked, proven });
@@ -388,18 +398,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [rowAboveTip, rowAsks]);
 
   /**
-   * The server announced a block: check again, unless a check ended verified a
-   * short while ago. In that quiet time only a row without a result is a reason
-   * to check, and the check is then the row's, not the block's: the block alone
-   * never makes the wallet ask the second operator afresh, at a moment when a
-   * wallet with no payment waiting would stay silent.
+   * The server announced a block: check again, unless this is the quiet time
+   * (see `quietSinceRef`). In the quiet time only a row without a result is a
+   * reason to check, and the check is then the row's, not the block's: the
+   * block alone never makes the wallet ask the second operator afresh, at a
+   * moment when a wallet with no payment waiting would stay silent.
    */
   const onNewBlock = useCallback(() => {
     // A row that was left above the checked tip may be in this block.
     leftAboveRef.current = false;
     if (checkSeqRef.current === 0 || checkRunningRef.current) return;
-    if (verifiedAtRef.current !== null) {
-      const since = Date.now() - verifiedAtRef.current;
+    if (quietSinceRef.current !== null) {
+      const since = Date.now() - quietSinceRef.current;
       // A negative time: the clock was set back.
       if (since >= 0 && since <= CHECK_EVERY_MS) {
         // One that is held already for a row stays as it is.
@@ -461,7 +471,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     snapshotRef.current = null;
     checkSeqRef.current = 0;
     checkRunningRef.current = false;
-    verifiedAtRef.current = null;
+    quietSinceRef.current = null;
     checkStartedAtRef.current = -Infinity;
     clearTimeout(heldCheckRef.current?.timer);
     heldCheckRef.current = null;
