@@ -147,7 +147,7 @@ describe("TokensView", () => {
   });
 });
 
-describe("another token's Transfer, reached with the keyboard under the open dialog", () => {
+describe("another token's Transfer, pressed under the open dialog", () => {
   const nft: TokenHolding = { ...ft, txid: "ee".repeat(32), kind: "nft", value: 1n, refDisplay: `${"ff".repeat(32)}:7` };
   const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft, coin: `${"c0".repeat(32)}:0` };
   const row = (name: string) => screen.getByText(name).nextElementSibling!.textContent;
@@ -156,7 +156,7 @@ describe("another token's Transfer, reached with the keyboard under the open dia
   function openForFt(overrides: Record<string, unknown>) {
     setApp({ scan: { tokens: [ft, nft], utxos: [{ value: 100_000_000n }] }, ...overrides });
     render(<TokensView />);
-    // The dialog keeps the mouse off the cards under it, not the keyboard: Tab to a card's Transfer, Enter.
+    // The open dialog keeps the cards under it out of reach. Here the other card's Transfer is pressed all the same.
     const [transferFt, transferNft] = screen.getAllByRole("button", { name: "Transfer" });
     fireEvent.click(transferFt);
     return transferNft;
