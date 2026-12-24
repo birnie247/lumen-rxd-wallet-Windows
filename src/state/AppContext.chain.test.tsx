@@ -770,6 +770,18 @@ describe("a minute between checks", () => {
     expect(count("checkChain")).toBe(2);
   });
 
+  it("gives a server that announces a block every second, and never passes, one check a minute", async () => {
+    await unlocked(row(1, BASE + 1));
+    await settleChain(failed(NO_ANSWER));
+    for (let second = 0; second < 5 * 60; second++) {
+      await newBlock();
+      await wait(1_000);
+      if (svc.running > 0) await settleChain(failed(NO_ANSWER));
+    }
+    expect(count("checkChain")).toBe(1 + 5);
+    expect(svc.mostRunning).toBe(1);
+  });
+
   it("does not start a held check that no row asks for any more", async () => {
     await unlocked(row(1, 0));
     await pass(BASE + 5);
