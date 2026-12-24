@@ -14,16 +14,18 @@ export const GENESIS = {
   regtest: "7c1797514a165b0d99953a993a2a42081d6c0706026c36c06fc6fe728f93a5dd",
 } as const;
 
-function chainName(genesis: string): string {
-  const match = Object.entries(GENESIS).find(([, hash]) => hash === genesis);
-  return match ? match[0] : "an unknown chain";
+/** A chain a server can show it serves, by its genesis block. */
+export type ChainName = "mainnet" | "testnet" | "regtest";
+
+function chainName(genesis: string): ChainName | undefined {
+  return (Object.keys(GENESIS) as ChainName[]).find((name) => GENESIS[name] === genesis);
 }
 
-/** Throws unless the server says it serves `network`'s chain. */
+/** Throws unless the server says it serves `network`'s chain; returns the chain it serves. */
 export async function checkServerChain(
   client: Pick<ElectrumClient, "request">,
   network: NetworkName,
-): Promise<void> {
+): Promise<ChainName> {
   const features = await client.request<{ genesis_hash?: unknown } | null>("server.features");
   const genesis =
     typeof features?.genesis_hash === "string" ? features.genesis_hash.toLowerCase() : null;
@@ -31,11 +33,12 @@ export async function checkServerChain(
     throw new Error("This server did not say which chain it serves, so the wallet will not use it.");
   }
   // Testnet mode also accepts a local regtest node: both are test chains.
-  const accepted: string[] =
-    network === "mainnet" ? [GENESIS.mainnet] : [GENESIS.testnet, GENESIS.regtest];
-  if (!accepted.includes(genesis)) {
+  const accepted: ChainName[] = network === "mainnet" ? ["mainnet"] : ["testnet", "regtest"];
+  const chain = chainName(genesis);
+  if (!chain || !accepted.includes(chain)) {
     throw new Error(
-      `This server is on ${chainName(genesis)}, not this wallet's ${network}. Choose a ${network} server in Settings.`,
+      `This server is on ${chain ?? "an unknown chain"}, not this wallet's ${network}. Choose a ${network} server in Settings.`,
     );
   }
+  return chain;
 }

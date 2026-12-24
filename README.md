@@ -9,8 +9,8 @@ blockchain, built with **Tauri 2 + React/TypeScript** on top of the official
 [`@radiant-core/sdk`](https://www.npmjs.com/package/@radiant-core/sdk).
 
 Keys are generated and used entirely on your machine. The app talks to
-ElectrumX servers only; it never uploads your seed, and the webview is locked
-down with a strict CSP.
+ElectrumX servers and, for `.rxd` names, two name lookup servers; it never
+uploads your seed, and the webview is locked down with a strict CSP.
 
 > **Status: early development, unaudited.** Test with small amounts first.
 
@@ -36,7 +36,9 @@ down with a strict CSP.
 
 **Sending & receiving**
 - QR code + copy for any receive address
-- Send RXD to an address **or a WAVE name** (resolved via the Radiant API)
+- Send RXD to an address, a `.rxd` name or a `radiant:` link. A name is looked up at two servers, which must agree.
+- Read a payment QR code from a picture: choose an image file, or paste a screenshot into the recipient field.
+- Shows the `.rxd` names your wallet holds, as a way to be paid.
 - Every RXD or token payment is reviewed, then confirmed with the wallet password
 - Ref-safe UTXO selection — token-bearing UTXOs are never spent as funding,
   so Glyph assets cannot be burned by accident
@@ -144,7 +146,8 @@ and the in-app `src/assets/radiant-mark.png`.
    ├─ ref-safe funding selection          └─ one fixed text (announce_arrival)
    ├─ tx build + signing (SIGHASH_ALL|FORKID)
    └─ ElectrumX client ───────wss──────►  wss://rxdexplorer.com
-                                          https://radiantcore.org/api (WAVE)
+                                          https://rxdexplorer.com/api (names)
+                                          https://radiantcore.org/api (names)
 ```
 
 - **All key material and signing happen in the webview** using the Radiant SDK
@@ -228,7 +231,7 @@ Keys inside it:
   coin type, encrypted with a key derived from your password
   (PBKDF2-SHA256, 600,000 iterations, AES-256-GCM with a random IV)
 - `settings` — network, custom endpoint, current receive index, auto-lock,
-  arrival notifications
+  name lookups, "Show my names", arrival notifications
 
 Properties:
 
@@ -238,8 +241,8 @@ Properties:
   except the signed transaction when you broadcast.
 - Webview CSP: `default-src 'self'`, `script-src 'self'`, no remote code.
   Connections are limited to `wss://` servers, `ws://` on this computer and
-  `https://radiantcore.org` (WAVE names); navigation away from the app is
-  refused.
+  `https://rxdexplorer.com` and `https://radiantcore.org` (the name lookups);
+  navigation away from the app is refused.
 - Every server is asked which chain it serves (its genesis block) before it
   is used, so a testnet server can never show coins as RXD, nor a mainnet
   server show real RXD in testnet mode.
@@ -255,6 +258,14 @@ Properties:
 **When a payment arrives.** While the wallet is open and unlocked, the balance pulses once when RXD or a token comes in. In Settings you can also turn on a notification: when the wallet's window is not in front, the taskbar button flashes (on a Mac the Dock icon bounces) and your computer shows "New activity in your wallet", with no amount, address or name. Nothing is sent anywhere for this. On Windows the notification needs the installed version; the portable file alone cannot show it. A missing notification does not mean no payment: open the wallet to be sure. A locked or closed wallet does not watch for payments.
 
 **The default server is the maintainer's own.** `rxdexplorer.com` is run by the author of this wallet. A wallet on the default server shows that server its addresses and its IP address, as any ElectrumX server sees them. If you would rather use another operator, enter its server in Settings, under Network & server.
+
+A `.rxd` name you type, paste or read from a QR code is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your computer's IP address. Nothing else about your wallet is sent with the lookup. Turning off name lookups in Settings stops this.
+
+**QR codes from pictures.** A QR code is read from a picture on this computer. PNG, JPEG, WebP, GIF and BMP pictures are read, up to 40 MB and 50 million pixels. The picture is not uploaded and not stored. A screenshot or a saved picture of a code reads reliably; a photograph of a screen or of paper may not. What the code says is checked exactly like text you type, and you see the full address before you pay.
+
+**The names your wallet holds.** With "Show my names" on, the wallet asks `rxdexplorer.com`, after unlocking and again from time to time while you use it, which names your used addresses and your current receive address hold, so that server sees those addresses together. Each name found is then checked with `rxdexplorer.com` and `radiantcore.org`, so both see which names your wallet holds. It is on from the start only when the wallet already uses the `rxdexplorer.com` server; on any other server it is off until you turn it on. Nothing about names is saved on this computer.
+
+Known limits: at most 100 addresses are asked about and at most 20 names are confirmed each time. An address that has never received anything except a name, and is not the current receive address, may not be asked. Anyone can send a name to your wallet, and it is then listed: hand out only a name you registered yourself. A recovery phrase can be opened under two address sets (coin type 512 or 0); only the set the wallet uses is checked.
 
 ### Password policy (NIST SP 800-63B §5.1.1)
 
@@ -282,7 +293,7 @@ count it was encrypted with.
 |---|---|
 | Network | mainnet (testnet available; expects your own ElectrumX) |
 | ElectrumX endpoint | `wss://rxdexplorer.com` |
-| WAVE resolution API | `https://radiantcore.org/api` |
+| WAVE resolution API | `https://rxdexplorer.com/api` and `https://radiantcore.org/api`, must agree |
 | Block explorer | `https://rxdexplorer.com` (`/tx/<id>`, `/address/<addr>`) |
 | HD coin type | `512` (SLIP-0044); `0` for legacy restores |
 | Base unit | photon — 1 RXD = 100,000,000 photons |

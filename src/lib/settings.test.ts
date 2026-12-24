@@ -48,6 +48,8 @@ describe("sanitizeSettings", () => {
       customEndpoint: "wss://t.example",
       receiveIndex: 7,
       autoLockMinutes: 1,
+      nameLookups: false,
+      showMyNames: true,
       notifyArrivals: false,
     };
     expect(sanitizeSettings(good)).toEqual({ settings: good, problems: [] });
@@ -65,6 +67,8 @@ describe("sanitizeSettings", () => {
       customEndpoint: "",
       receiveIndex: 0,
       autoLockMinutes: 15,
+      nameLookups: true,
+      showMyNames: null,
       notifyArrivals: false,
     });
     expect(problems.length).toBeGreaterThan(0);
@@ -80,4 +84,25 @@ describe("sanitizeSettings", () => {
     expect(settings.notifyArrivals).toBe(false);
     expect(problems[0]).toContain("arrival notifications");
   });
+});
+
+it("turns name lookups on unless the saved value says off", () => {
+  expect(sanitizeSettings({}).settings.nameLookups).toBe(true);
+  expect(sanitizeSettings({ nameLookups: false }).settings.nameLookups).toBe(false);
+});
+it("resets a name-lookup value that is not true or false", () => {
+  const { settings, problems } = sanitizeSettings({ nameLookups: "no" });
+  expect(settings.nameLookups).toBe(true);
+  expect(problems[0]).toContain("name lookups");
+});
+
+it("leaves 'Show my names' not chosen until the saved value says on or off", () => {
+  expect(sanitizeSettings({}).settings.showMyNames).toBeNull();
+  expect(sanitizeSettings({ showMyNames: true }).settings.showMyNames).toBe(true);
+  expect(sanitizeSettings({ showMyNames: false }).settings.showMyNames).toBe(false);
+});
+it("resets a 'Show my names' value that is none of the three", () => {
+  const { settings, problems } = sanitizeSettings({ showMyNames: "yes" });
+  expect(settings.showMyNames).toBeNull();
+  expect(problems[0]).toContain("show my names");
 });

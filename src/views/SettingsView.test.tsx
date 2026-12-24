@@ -25,7 +25,17 @@ afterEach(cleanup);
 
 function setApp(overrides: Record<string, unknown> = {}) {
   app.current = {
-    settings: { network: "mainnet", customEndpoint: "", receiveIndex: 0, autoLockMinutes: 15, notifyArrivals: false },
+    settings: {
+      network: "mainnet",
+      customEndpoint: "",
+      receiveIndex: 0,
+      autoLockMinutes: 15,
+      nameLookups: true,
+      showMyNames: null,
+      notifyArrivals: false,
+    },
+    ownNames: [],
+    checkOwnNames: vi.fn(),
     updateSettings: vi.fn(),
     revealMnemonic: vi.fn(async () => TEST_MNEMONIC),
     changePassword: vi.fn(),
@@ -87,5 +97,87 @@ describe("Settings", () => {
     fireEvent.click(screen.getByText("Testnet"));
     expect(screen.getByPlaceholderText("wss://host:port")).toBeTruthy();
     expect(screen.queryByText(/^default:/)).toBeNull();
+  });
+
+  it("turns name lookups off and on from the Names section", () => {
+    const updateSettings = vi.fn();
+    setApp({ updateSettings });
+    const view = render(<SettingsView />);
+    const box = () => screen.getByLabelText("Look up .rxd names") as HTMLInputElement;
+    expect(screen.getByText("Names", { selector: "h2" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "On: a name you enter is looked up at rxdexplorer.com and radiantcore.org. Each sees the name and this computer's IP address. Off: names are not looked up, and you paste an address instead.",
+      ),
+    ).toBeTruthy();
+    expect(box().checked).toBe(true);
+    fireEvent.click(box());
+    expect(updateSettings).toHaveBeenLastCalledWith({ nameLookups: false });
+
+    setApp({ updateSettings, settings: { ...(app.current.settings as object), nameLookups: false } });
+    view.rerender(<SettingsView />);
+    expect(box().checked).toBe(false);
+    fireEvent.click(box());
+    expect(updateSettings).toHaveBeenLastCalledWith({ nameLookups: true });
+  });
+
+  const showMyNames = () => screen.getByLabelText("Show my names") as HTMLInputElement;
+  const LOOKUPS_OFF = "Name lookups are off, so the wallet does not ask for your names.";
+  /** The settings of setApp, with these changed. */
+  const withSettings = (patch: Record<string, unknown>) => {
+    setApp();
+    setApp({ settings: { ...(app.current.settings as object), ...patch } });
+  };
+
+  it("shows 'Show my names' checked on the default server before the user chose", () => {
+    setApp();
+    render(<SettingsView />);
+    expect(showMyNames().checked).toBe(true);
+    expect(showMyNames().disabled).toBe(false);
+    expect(screen.queryByText(LOOKUPS_OFF)).toBeNull();
+    expect(
+      screen.getByText(
+        "On: After unlocking, and again from time to time while you use the wallet, the wallet asks rxdexplorer.com which names your used addresses and your current receive address hold, so that server sees those addresses together. Each name found is then checked with rxdexplorer.com and radiantcore.org, so both see which names your wallet holds.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Off: Nothing is asked and no name is shown. Turning this on sends your used addresses and your current receive address to rxdexplorer.com.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows it unchecked on another operator's server before the user chose", () => {
+    withSettings({ customEndpoint: "wss://electrumx.example.org" });
+    render(<SettingsView />);
+    expect(showMyNames().checked).toBe(false);
+  });
+
+  it("shows the user's choice on any server", () => {
+    withSettings({ customEndpoint: "wss://electrumx.example.org", showMyNames: true });
+    const view = render(<SettingsView />);
+    expect(showMyNames().checked).toBe(true);
+    withSettings({ showMyNames: false });
+    view.rerender(<SettingsView />);
+    expect(showMyNames().checked).toBe(false);
+  });
+
+  it("saves the user's choice", () => {
+    setApp();
+    const view = render(<SettingsView />);
+    fireEvent.click(showMyNames());
+    expect(app.current.updateSettings).toHaveBeenCalledWith({ showMyNames: false });
+
+    withSettings({ showMyNames: false });
+    view.rerender(<SettingsView />);
+    fireEvent.click(showMyNames());
+    expect(app.current.updateSettings).toHaveBeenCalledWith({ showMyNames: true });
+  });
+
+  it("disables it, and says why, while name lookups are off", () => {
+    withSettings({ nameLookups: false });
+    render(<SettingsView />);
+    expect(showMyNames().disabled).toBe(true);
+    expect(screen.getByText(LOOKUPS_OFF)).toBeTruthy();
   });
 });

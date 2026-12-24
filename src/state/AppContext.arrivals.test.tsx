@@ -104,6 +104,7 @@ function load(history: HistoryItem[], tokens: TokenHolding[] = []): ScanResult {
     perAddress: {},
     listed: history.map((row) => row.txid),
     listedTokens: tokens.map((t) => `${t.txid}:${t.vout}`),
+    walletAddresses: [],
   };
 }
 
@@ -393,7 +394,7 @@ describe("the pulse", () => {
 
   it("says nothing for a token the wallet sends to itself, even when the scan after it lists the token but not yet the transaction", async () => {
     const api = await unlocked();
-    const plan = { hex: "00", txid: id(7), to: "1x", fee: 1n, token: token(id(6)) };
+    const plan = { hex: "00", txid: id(7), to: "1x", fee: 1n, token: token(id(6)), coin: `${id(5)}:0` };
     svc.scan.mockResolvedValueOnce(load([received(1)], [token(plan.txid)]));
     await act(async () => {
       await api.current.broadcastPayment(plan, RIGHT);
@@ -404,7 +405,7 @@ describe("the pulse", () => {
 
   it("already knows the wallet's own payment while the server is still being asked to broadcast it", async () => {
     const api = await unlocked();
-    const plan = { hex: "00", txid: id(7), to: "1x", fee: 1n, token: token(id(6)) };
+    const plan = { hex: "00", txid: id(7), to: "1x", fee: 1n, token: token(id(6)), coin: `${id(5)}:0` };
     const reply = deferred<string>();
     svc.broadcast.mockReturnValueOnce(reply.promise);
     let sending!: Promise<unknown>;
