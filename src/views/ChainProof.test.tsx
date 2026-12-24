@@ -48,6 +48,10 @@ const PASSED_SENTENCE =
 const TOKENS_NOTE = "Tokens are not proven: the Tokens tab shows what the server reports.";
 const DEPTH_NOTE =
   "A payment only a block or two deep is proven weakly: one forged block is far cheaper than many. For a large payment, wait for more blocks.";
+const BALANCE = "Your balance is what the server reports; it is not proven.";
+
+/** A confirmed payment at this height that could not be read in full. */
+const unread = (height: number): HistoryItem => ({ ...row(height), bound: false });
 
 const refresh = vi.fn();
 
@@ -127,6 +131,27 @@ describe("chainSentence", () => {
     ).toBe(
       "Chain verified to block 512,340 — nothing confirmed to prove yet. Your balance is what the server reports; it is not proven.",
     );
+  });
+
+  it("says, before the sentence about the balance, how many confirmed payments could not be read in full", () => {
+    const one = [unread(CHECKPOINT.height + 4), ...recent];
+    expect(chainSentence({ chain: passed, proofs: { checked: 3, proven: 3 }, history: one })).toBe(
+      `Chain verified to block 512,340 — 3 of 3 confirmed transactions proven (newest 3 checked). 1 confirmed payment could not be read in full and was not checked. ${BALANCE}`,
+    );
+    const two = [unread(CHECKPOINT.height + 4), ...recent, unread(CHECKPOINT.height)];
+    expect(chainSentence({ chain: passed, proofs: { checked: 3, proven: 2 }, history: two })).toBe(
+      `2 of 3 confirmed transactions proven (newest 3 checked). The chain itself is verified to block 512,340. 2 confirmed payments could not be read in full and were not checked. ${BALANCE}`,
+    );
+  });
+
+  it("counts no payment as not checked that is unconfirmed or older than the pinned block, nor any when the chain failed", () => {
+    const history = [unread(0), ...recent, unread(CHECKPOINT.height - 1)];
+    expect(chainSentence({ chain: passed, proofs: { checked: 3, proven: 3 }, history })).toBe(
+      `Chain verified to block 512,340 — 3 of 3 confirmed transactions proven (newest 3 checked). ${BALANCE}`,
+    );
+    expect(
+      chainSentence({ chain: failed, proofs: null, history: [unread(CHECKPOINT.height + 4), ...recent] }),
+    ).toBe(FAILED_SENTENCE);
   });
 });
 

@@ -14,6 +14,7 @@ import {
   RefreshIcon,
 } from "../components/ui";
 import { openExternal, explorerTxUrl } from "../lib/explorer";
+import { passedOver } from "./ChainProof";
 
 export function HistoryView() {
   const { scan, settings } = useApp();
@@ -92,6 +93,16 @@ export function HistoryRow({ item, network }: { item: HistoryItem; network: Netw
             >
               <AlertIcon size={11} />
               not proven
+            </span>
+          )}
+          {/* Only where rows are checked at all. */}
+          {network === "mainnet" && passedOver(item) && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-warn/15 px-2 py-0.5 text-[10.5px] font-semibold text-warn"
+              title="This payment could not be read in full, so no proof was asked for it."
+            >
+              <AlertIcon size={11} />
+              not checked
             </span>
           )}
         </div>

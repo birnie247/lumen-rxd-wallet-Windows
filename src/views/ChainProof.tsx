@@ -3,12 +3,22 @@ import { useState } from "react";
 import { useApp } from "../state/AppContext";
 import { lineWords } from "../lib/lineState";
 import { resolveEndpoint } from "../lib/servers";
-import { describeProofs, proofCandidates, type ChainResult } from "../lib/spv";
+import { CHECKPOINT, describeProofs, proofCandidates, type ChainResult } from "../lib/spv";
 import type { HistoryItem } from "../lib/walletService";
 import { AlertIcon, Button, Modal, ShieldIcon } from "../components/ui";
 
 const NOT_CHECKED = "Not checked on testnet";
 const linkCls = "text-accent hover:brightness-110";
+
+/**
+ * Whether a check passes this payment over because it could not be read in
+ * full: confirmed at or above the pinned block, and not bound. A server can make
+ * a payment so by withholding a transaction it came from, so such a row is
+ * marked "not checked" and counted, apart from the rows that were checked.
+ */
+export function passedOver(row: HistoryItem): boolean {
+  return row.height >= CHECKPOINT.height && !row.bound;
+}
 
 /** What the chain check found, in one sentence; null before a check has finished. */
 export function chainSentence({
@@ -27,10 +37,17 @@ export function chainSentence({
   const confirmed = history.filter((h) => h.height > 0).length;
   const count = describeProofs(proofs, confirmed);
   const block = chain.tip.toLocaleString("en-US");
+  const unread = history.filter(passedOver).length;
+  const unchecked =
+    unread === 0
+      ? ""
+      : unread === 1
+        ? " 1 confirmed payment could not be read in full and was not checked."
+        : ` ${unread} confirmed payments could not be read in full and were not checked.`;
   const balance = "Your balance is what the server reports; it is not proven.";
   // Under "Not verified": what failed comes first, not what passed.
   if (proofs && proofs.proven < proofs.checked) {
-    return `${count}. The chain itself is verified to block ${block}. ${balance}`;
+    return `${count}. The chain itself is verified to block ${block}.${unchecked} ${balance}`;
   }
   // "Not proven yet" alone would sound as if a check were still to come. It is for
   // a payment that confirmed since the last one, but not for those too old to check.
@@ -38,7 +55,7 @@ export function chainSentence({
     proofs?.checked === 0 && confirmed > 0 && proofCandidates(history).length === 0
       ? " None of your confirmed payments could be checked on this computer."
       : "";
-  return `Chain verified to block ${block} — ${count}.${none} ${balance}`;
+  return `Chain verified to block ${block} — ${count}.${none}${unchecked} ${balance}`;
 }
 
 /** The line in the balance card. Its "Details" opens the dialog. */
