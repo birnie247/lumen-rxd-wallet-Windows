@@ -114,11 +114,11 @@ describe("Addresses: your names", () => {
     expect(within(names).getByTitle("Copy")).toBeTruthy();
   });
 
-  it("shows an ended name without a copy button", () => {
+  it("shows an ended name without its date and without a copy button", () => {
     const names = card(paying({ expires: inDays(-40) }));
     expect(within(names).getByText("alice.rxd")).toBeTruthy();
     expect(within(names).getByText("This name's registration has ended.")).toBeTruthy();
-    expect(names.textContent).not.toContain("Expires");
+    expect(names.textContent).not.toMatch(/Registered until|Expires/);
     expect(within(names).queryByTitle("Copy")).toBeNull();
   });
 

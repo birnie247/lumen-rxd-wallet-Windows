@@ -124,6 +124,7 @@ function YourNames({ names }: { names: OwnName[] }) {
       <div className="divide-y divide-line">
         {paying.map((n) => {
           const warning = expiryWarning(n);
+          const ended = hasEnded(n);
           return (
             <div key={n.name} className="flex items-center gap-3 py-2.5">
               <div className="min-w-0 flex-1 text-[12px] text-muted">
@@ -131,10 +132,10 @@ function YourNames({ names }: { names: OwnName[] }) {
                 <div>
                   Pays <span className="break-all font-mono text-text">{n.address}</span>, an address in this wallet
                 </div>
-                {n.expires !== undefined && <div>{`Registered until ${formatDate(n.expires)}`}</div>}
+                {n.expires !== undefined && !ended && <div>{`Registered until ${formatDate(n.expires)}`}</div>}
                 {warning && <div className="text-warn">{warning}</div>}
               </div>
-              {!hasEnded(n) && <CopyButton text={n.name} />}
+              {!ended && <CopyButton text={n.name} />}
             </div>
           );
         })}
