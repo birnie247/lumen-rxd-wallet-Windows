@@ -3,9 +3,9 @@
  * signed transaction (its exact fee and change) and the wallet password before
  * it is broadcast.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { rxdToPhotons, photonsToRxd } from "@radiant-core/sdk";
-import { useApp, friendly, NotSentError } from "../state/AppContext";
+import { useApp, friendly, EarlierPaymentSentError, NotSentError } from "../state/AppContext";
 import type { PaymentPlan } from "../lib/walletService";
 import { fmtRxd } from "../lib/format";
 import {
@@ -26,20 +26,33 @@ import { openExternal, explorerTxUrl } from "../lib/explorer";
 const amountText = (photons: bigint) => photonsToRxd(photons).replace(/\.?0+$/, "");
 
 export function SendPanel() {
-  const { scan, settings, maxSendable, prepareSend, broadcastPayment } = useApp();
+  const { scan, settings, maxSendable, prepareSend, broadcastPayment, forgetEarlierPayment } = useApp();
   const [amount, setAmount] = useState("");
+  const [preparing, setPreparing] = useState(false);
+  const [sending, setSending] = useState(false);
+  // The review must open for what the form shows, so the form holds still until it does.
+  const locked = preparing || sending;
   const recipient = useRecipient({
     network: settings.network,
     lookupsEnabled: settings.nameLookups,
+    disabled: locked,
     onLinkAmount: (photons) => setAmount(amountText(photons)),
   });
   const [plan, setPlan] = useState<PaymentPlan | null>(null);
-  // The name `plan` pays, if any: the field may be edited while the plan is built.
+  // The name `plan` pays, if any: the keyboard can still edit the field behind the review.
   const [planName, setPlanName] = useState<string | null>(null);
-  const [preparing, setPreparing] = useState(false);
-  const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  // The earlier payment that `sendError` has just said went out.
+  const [toldSent, setToldSent] = useState<string | null>(null);
   const [result, setResult] = useState<{ txid: string; fee: bigint } | null>(null);
+
+  // Runs once that message is on screen: only then may the wallet forget the
+  // payment. If it cannot, it stays on record and the next review says so again.
+  useEffect(() => {
+    if (!toldSent) return;
+    setToldSent(null);
+    void forgetEarlierPayment(toldSent).catch(() => undefined);
+  }, [toldSent, forgetEarlierPayment]);
 
   const fundingTotal = useMemo(() => {
     let t = 0n;
@@ -97,6 +110,11 @@ export function SendPanel() {
     );
   }
 
+  const editRecipient = (text: string) => {
+    setSendError((shown) => (shown === RECIPIENT_CHANGED ? null : shown));
+    recipient.setText(text);
+  };
+
   const review = async () => {
     if (!recipient.address || !parsedAmount) return;
     setPreparing(true);
@@ -110,6 +128,7 @@ export function SendPanel() {
       setPlanName(recipient.payingName);
     } catch (e) {
       setSendError(friendly(e));
+      if (e instanceof EarlierPaymentSentError) setToldSent(e.txid);
     } finally {
       setPreparing(false);
     }
@@ -139,7 +158,7 @@ export function SendPanel() {
         <span className="text-[14px] font-semibold">Send RXD</span>
       </div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <RecipientField control={recipient} />
+        <RecipientField control={{ ...recipient, setText: editRecipient }} disabled={locked} />
         <Field
           label="Amount"
           hint={`${fundingTotal > 0n ? fmtRxd(fundingTotal) : "0"} RXD available`}
@@ -151,6 +170,7 @@ export function SendPanel() {
               inputMode="decimal"
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
+              disabled={locked}
             />
             <Button
               variant="subtle"
@@ -159,7 +179,7 @@ export function SendPanel() {
                 maxSendable > 0n &&
                 setAmount(amountText(maxSendable))
               }
-              disabled={maxSendable === 0n}
+              disabled={maxSendable === 0n || locked}
               title="Send everything, minus the network fee"
             >
               Max
@@ -170,10 +190,14 @@ export function SendPanel() {
 
       <div className="mt-3 flex items-center justify-between text-[12px] text-faint">
         <span>The exact network fee is shown before you confirm.</span>
+        {/* Off while a review is open, which it stays until its payment has been sent:
+            the dialog keeps the mouse away from this button, not the keyboard. */}
         <button
           className="text-accent hover:brightness-110 disabled:opacity-40"
           onClick={() => void review()}
-          disabled={!recipient.address || !parsedAmount || parsedAmount > fundingTotal || preparing}
+          disabled={
+            !recipient.address || !parsedAmount || parsedAmount > fundingTotal || preparing || plan !== null
+          }
         >
           {preparing ? "Preparing…" : "Review & send →"}
         </button>

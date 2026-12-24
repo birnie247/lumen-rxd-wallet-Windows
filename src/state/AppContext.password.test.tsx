@@ -34,7 +34,18 @@ vi.mock("../lib/walletService", () => ({
     onConnection() {}
     async connect() {}
     async scan() {
-      return { confirmed: 0n, unconfirmed: 0n, utxos: [], history: [], tokens: [], perAddress: {}, listed: [], listedTokens: [], walletAddresses: [] };
+      return {
+        confirmed: 0n,
+        unconfirmed: 0n,
+        utxos: [],
+        history: [],
+        tokens: [],
+        perAddress: {},
+        listed: [],
+        listedConfirmed: [],
+        listedTokens: [],
+        walletAddresses: [],
+      };
     }
     async probeForUsedAddresses() {
       return null;
@@ -43,6 +54,12 @@ vi.mock("../lib/walletService", () => ({
     dispose() {}
     maxSendable() {
       return 0n;
+    }
+    async provenChain() {
+      return "mainnet";
+    }
+    get firstAddress() {
+      return "1x";
     }
     get currentAddress() {
       return { address: "1x", path: "m", index: 0 };
