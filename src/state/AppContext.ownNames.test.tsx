@@ -56,6 +56,8 @@ vi.mock("../lib/walletService", () => ({
         history: [],
         tokens: [],
         perAddress: {},
+        listed: [],
+        listedTokens: [],
         walletAddresses: wallet.addresses,
       };
     }

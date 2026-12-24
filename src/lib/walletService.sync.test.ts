@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { p2pkhScript, scriptHash } from "@radiant-core/sdk";
+import { buildTx, p2pkhScript, radiantjs, scriptHash, type DerivedKey } from "@radiant-core/sdk";
 import { tokenScriptHashesFor, type WalletService } from "./walletService";
 import { GENESIS } from "./network";
 import { makeWallet, RXD, utxoFor } from "../test/fixtures";
@@ -227,6 +227,120 @@ describe("unconfirmed rows", () => {
     });
     const scan = await svc.scan();
     expect(scan.history.map((h) => h.height)).toEqual([0]);
+  });
+});
+
+describe("what was read in full, and what the server listed", () => {
+  /** A signed payment of 1 RXD to `to`, from output `vout` of transaction `txid`. */
+  function pay(from: DerivedKey, to: string, txid: string, vout = 0) {
+    return buildTx({
+      address: from.address,
+      wif: from.wif,
+      inputs: [{ txid, vout, value: RXD + 2_000_000n, script: p2pkhScript(from.address) }],
+      outputs: [{ script: p2pkhScript(to), value: RXD }],
+      feeRate: 10_000n,
+      addChange: false,
+    });
+  }
+
+  /** The wallet's first address has `listed` in its history; `txs` are the bodies the server gives. */
+  function serve(svc: WalletService, listed: string[], txs: Record<string, string>) {
+    quietServer(svc);
+    const address = svc.addresses[0].address;
+    vi.spyOn(svc.client, "getHistory").mockImplementation(async (key: string) =>
+      key === address ? listed.map((tx_hash) => ({ tx_hash, height: 5 })) : [],
+    );
+    vi.spyOn(svc.client, "getTransaction").mockImplementation(async (txid: string) => {
+      if (!txs[txid]) throw new Error("not served");
+      return txs[txid];
+    });
+  }
+
+  /** A payment to the wallet from someone else, and the transaction it spends from. */
+  function incoming(vout = 0) {
+    const svc = makeWallet();
+    const payer = svc.hd.deriveRange(500, 1, 0)[0]; // far outside what the scan looks at
+    const prev = pay(payer, payer.address, "ab".repeat(32));
+    const tx = pay(payer, svc.addresses[0].address, prev.txid, vout);
+    return { svc, prev, tx };
+  }
+
+  it("marks a row bound when every previous transaction was read", async () => {
+    const { svc, prev, tx } = incoming();
+    serve(svc, [tx.txid], { [tx.txid]: tx.hex, [prev.txid]: prev.hex });
+    const scan = await svc.scan();
+    expect(scan.history).toMatchObject([{ txid: tx.txid, direction: "received", net: RXD, bound: true }]);
+  });
+
+  it("marks a row not bound when a previous transaction cannot be read", async () => {
+    const { svc, tx } = incoming();
+    serve(svc, [tx.txid], { [tx.txid]: tx.hex });
+    const scan = await svc.scan();
+    expect(scan.history).toMatchObject([{ txid: tx.txid, direction: "received", net: RXD, bound: false }]);
+  });
+
+  it("marks a row not bound when a previous transaction's bytes do not hash to its ID", async () => {
+    const { svc, prev, tx } = incoming();
+    serve(svc, [tx.txid], { [tx.txid]: tx.hex, [prev.txid]: tx.hex });
+    const scan = await svc.scan();
+    expect(scan.history).toMatchObject([{ txid: tx.txid, bound: false }]);
+  });
+
+  it("marks a row not bound when a previous transaction has no output at the input's index", async () => {
+    const { svc, prev, tx } = incoming(7);
+    serve(svc, [tx.txid], { [tx.txid]: tx.hex, [prev.txid]: prev.hex });
+    const scan = await svc.scan();
+    expect(scan.history).toMatchObject([{ txid: tx.txid, bound: false }]);
+  });
+
+  it("marks a mined (coinbase) row bound: it has no previous transaction", async () => {
+    const svc = makeWallet();
+    const hex =
+      "01000000" + "01" + "00".repeat(32) + "ffffffff" + "020101" + "ffffffff" +
+      "01" + "00e1f50500000000" + "19" + p2pkhScript(svc.addresses[0].address) + "00000000";
+    const txid: string = new radiantjs.Transaction(hex).id;
+    serve(svc, [txid], { [txid]: hex });
+    const scan = await svc.scan();
+    expect(scan.history).toMatchObject([{ txid, net: RXD, bound: true }]);
+  });
+
+  it("lists every transaction the server named, also one it could not read", async () => {
+    const { svc, prev, tx } = incoming();
+    const unread = "cd".repeat(32);
+    serve(svc, [tx.txid, unread], { [tx.txid]: tx.hex, [prev.txid]: prev.hex });
+    const scan = await svc.scan();
+    expect(scan.history.map((h) => h.txid)).toEqual([tx.txid]);
+    expect(scan.listed).toEqual([tx.txid, unread]);
+  });
+
+  it("lists more transactions than it reads into rows", async () => {
+    const svc = makeWallet();
+    const ids = Array.from({ length: 201 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+    serve(svc, ids, {});
+    expect((await svc.scan()).listed).toEqual(ids);
+  });
+
+  it("asks the token indexes before the RXD histories", async () => {
+    const svc = makeWallet();
+    quietServer(svc);
+    const addresses = new Set(svc.addresses.map((k) => k.address));
+    const tokenHashes = new Set([...addresses].flatMap((a) => tokenScriptHashesFor(a).map((t) => t.hash)));
+    const asked: string[] = [];
+    vi.spyOn(svc.client, "listUnspent").mockImplementation(async (key: string) => {
+      if (tokenHashes.has(key)) asked.push("token index");
+      return [];
+    });
+    vi.spyOn(svc.client, "getHistory").mockImplementation(async (key: string) => {
+      if (addresses.has(key)) asked.push("history");
+      return [];
+    });
+    await svc.scan();
+    // Each address's history is asked for twice: by the address walk, then for the list itself.
+    expect(asked).toEqual([
+      ...Array(addresses.size).fill("history"),
+      ...Array(tokenHashes.size).fill("token index"),
+      ...Array(addresses.size).fill("history"),
+    ]);
   });
 });
 

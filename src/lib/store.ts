@@ -6,7 +6,7 @@
  * Keys:
  *   vault            -> VaultBlob (encrypted mnemonic; the only secret)
  *   settings         -> Settings (network, endpoint, address index, auto-lock, name lookups,
- *                       "Show my names")
+ *                       "Show my names", arrival notifications)
  *   passwordWait     -> the wait after wrong passwords
  *   unsettledPayment -> payments sent with no clear answer yet, per wallet and chain;
  *                       it holds the wallet's first receive address

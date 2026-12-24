@@ -136,6 +136,7 @@ const scanOf = (utxos: unknown[] = [], listed: string[] = [], inBlock: string[] 
   perAddress: {},
   listed,
   listedConfirmed: inBlock,
+  listedTokens: [],
   walletAddresses: [],
 });
 const wentOut = (txid: string) =>

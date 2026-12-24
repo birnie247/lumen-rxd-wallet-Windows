@@ -18,6 +18,8 @@ export interface Settings {
   nameLookups: boolean;
   /** "Show my names": true or false once the user chose, null until then. */
   showMyNames: boolean | null;
+  /** Whether an arrival is also shown outside the window. Off unless the user turned it on. */
+  notifyArrivals: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -27,6 +29,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoLockMinutes: 15,
   nameLookups: true,
   showMyNames: null,
+  notifyArrivals: false,
 };
 
 /** The choices Settings offers. */
@@ -116,6 +119,10 @@ export function sanitizeSettings(raw: unknown): { settings: Settings; problems: 
   if (v.showMyNames !== undefined) {
     if (typeof v.showMyNames === "boolean" || v.showMyNames === null) settings.showMyNames = v.showMyNames;
     else bad.push("show my names");
+  }
+  if (v.notifyArrivals !== undefined) {
+    if (typeof v.notifyArrivals === "boolean") settings.notifyArrivals = v.notifyArrivals;
+    else bad.push("arrival notifications");
   }
   return {
     settings,

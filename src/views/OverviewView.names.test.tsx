@@ -37,6 +37,8 @@ function setNames(ownNames: OwnName[]) {
     newAddress: vi.fn(),
     ownNames,
     checkOwnNames,
+    arrivalPending: false,
+    arrivalShown: vi.fn(),
   };
 }
 

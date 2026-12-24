@@ -43,7 +43,15 @@ describe("receive index", () => {
 
 describe("sanitizeSettings", () => {
   it("keeps good values", () => {
-    const good = { network: "testnet", customEndpoint: "wss://t.example", receiveIndex: 7, autoLockMinutes: 1, nameLookups: false, showMyNames: true };
+    const good = {
+      network: "testnet",
+      customEndpoint: "wss://t.example",
+      receiveIndex: 7,
+      autoLockMinutes: 1,
+      nameLookups: false,
+      showMyNames: true,
+      notifyArrivals: false,
+    };
     expect(sanitizeSettings(good)).toEqual({ settings: good, problems: [] });
   });
 
@@ -61,8 +69,20 @@ describe("sanitizeSettings", () => {
       autoLockMinutes: 15,
       nameLookups: true,
       showMyNames: null,
+      notifyArrivals: false,
     });
     expect(problems.length).toBeGreaterThan(0);
+  });
+
+  it("keeps arrival notifications off unless the saved value says on", () => {
+    expect(sanitizeSettings({}).settings.notifyArrivals).toBe(false);
+    expect(sanitizeSettings({ notifyArrivals: true }).settings.notifyArrivals).toBe(true);
+  });
+
+  it("resets an arrival-notification value that is not true or false", () => {
+    const { settings, problems } = sanitizeSettings({ notifyArrivals: "yes" });
+    expect(settings.notifyArrivals).toBe(false);
+    expect(problems[0]).toContain("arrival notifications");
   });
 });
 

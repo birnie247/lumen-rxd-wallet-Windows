@@ -19,6 +19,8 @@ import { listen } from "@tauri-apps/api/event";
 import { HDWallet } from "@radiant-core/sdk";
 import { decryptPayload, encryptPayload, type VaultBlob } from "../lib/crypto";
 import { assessPassword } from "../lib/password";
+import { alreadyThere, arrivals, type Seen } from "../lib/arrivals";
+import { announceArrival, windowFocused } from "../lib/attention";
 import {
   loadKey,
   loadVault,
@@ -75,6 +77,11 @@ import {
   type TokenTransferPlan,
 } from "../lib/walletService";
 
+/** At most one notification in this time, however many payments arrive. */
+const ANNOUNCE_EVERY_MS = 60_000;
+
+type UnlockStage = "searching" | "widened" | "settled";
+
 /** "error": the wallet file exists but cannot be read; nothing may be created over it. */
 export type Phase = "loading" | "setup" | "unlock" | "ready" | "error";
 export type Tab = "overview" | "history" | "tokens" | "addresses" | "settings";
@@ -127,6 +134,10 @@ interface AppApi {
   revealMnemonic: (password: string) => Promise<string>;
   /** How long until a password may be tried again, after too many wrong ones (0 = now). */
   passwordWaitMs: () => Promise<number>;
+  /** Something arrived that the balance card has not shown yet. */
+  arrivalPending: boolean;
+  /** The balance card has shown it. */
+  arrivalShown: () => void;
 }
 
 /** A payment stopped before it was broadcast: nothing was sent. */
@@ -294,11 +305,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     autoLockMinutes: 15,
     nameLookups: true,
     showMyNames: null,
+    notifyArrivals: false,
   });
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
   const [online, setOnline] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [arrivalPending, setArrivalPending] = useState(false);
 
   const serviceRef = useRef<WalletService | null>(null);
   const mnemonicRef = useRef<string | null>(null);
@@ -331,6 +344,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * another on a different coin would take the other's place on it.
    */
   const sendingRef = useRef(new Set<Promise<void>>());
+  /** What was in the wallet since the unlock; null until a scan has worked. */
+  const seenRef = useRef<Seen | null>(null);
+  /**
+   * How far the unlock is. "searching": the first scan and the search for used
+   * addresses. "widened": that search added addresses, and no scan that covers
+   * them has been applied yet. "settled": what is new from here on arrived.
+   */
+  const unlockStageRef = useRef<UnlockStage>("searching");
+  /** When the last notification was raised. A lock does not reset it. */
+  const announcedAtRef = useRef(-Infinity);
   /** The scan on screen, for the names check, which runs outside a render. */
   const scanRef = useRef<ScanResult | null>(null);
   /** The names last confirmed, and when. In memory only: never saved. */
@@ -343,6 +366,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }>({ sent: new Set() });
 
   const clearError = useCallback(() => setError(null), []);
+  const arrivalShown = useCallback(() => setArrivalPending(false), []);
 
   // ---- boot: figure out whether a wallet exists -------------------------
   useEffect(() => {
@@ -375,6 +399,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return new WalletService(hd, s.receiveIndex, s.network, resolveEndpoint(s));
     },
     [],
+  );
+
+  /** Tell the system something arrived, if the user wants that and is not looking at the window. */
+  const announce = useCallback(async () => {
+    const recently = () => {
+      const since = Date.now() - announcedAtRef.current;
+      return since >= 0 && since < ANNOUNCE_EVERY_MS; // negative: the clock was set back
+    };
+    if (!settingsRef.current.notifyArrivals || recently()) return;
+    const session = sessionRef.current;
+    const focused = await windowFocused();
+    // Asked again: another arrival may have been announced in the meantime.
+    if (focused || session !== sessionRef.current || recently()) return;
+    announcedAtRef.current = Date.now();
+    await announceArrival();
+  }, []);
+
+  /** Look for arrivals in a scan that is being shown. `startedAt`: how far the unlock was when it started. */
+  const noteArrivals = useCallback(
+    (result: ScanResult, startedAt: UnlockStage) => {
+      if (startedAt !== "settled" || !seenRef.current) {
+        seenRef.current = alreadyThere(seenRef.current, result);
+        if (startedAt === "widened") unlockStageRef.current = "settled";
+        return;
+      }
+      const { seen, arrived } = arrivals(seenRef.current, result);
+      seenRef.current = seen;
+      if (!arrived) return;
+      setArrivalPending(true);
+      void announce();
+    },
+    [announce],
   );
 
   // ---- the names this wallet holds ------------------------------------------
@@ -452,6 +508,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!svc) return;
     const session = sessionRef.current;
     const seq = ++scanSeqRef.current;
+    // Read now, not when the scan ends: a Refresh during the unlock can replace
+    // its second scan and end later, and what it finds was there already.
+    const startedAt = unlockStageRef.current;
     // An older scan that finishes last must not replace a newer one's result.
     const current = () => session === sessionRef.current && seq === scanSeqRef.current;
     setScanning(true);
@@ -460,6 +519,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (current()) {
         scanRef.current = result;
         setScan(result);
+        noteArrivals(result, startedAt);
         startNamesCheck(false);
       }
     } catch (e) {
@@ -468,7 +528,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } finally {
       if (current()) setScanning(false);
     }
-  }, [startNamesCheck]);
+  }, [noteArrivals, startNamesCheck]);
 
   const teardown = useCallback(() => {
     sessionRef.current += 1;
@@ -476,6 +536,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     serviceRef.current = null;
     mnemonicRef.current = null;
     probeDoneRef.current = false;
+    seenRef.current = null;
+    unlockStageRef.current = "searching";
+    setArrivalPending(false);
     stopNamesCheck();
     namesCheckRef.current = { sent: new Set() };
     setFoundNames(null); // clears its timer too
@@ -522,7 +585,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
             const next = { ...now, receiveIndex: target };
             setSettings(next);
             await saveKey(SETTINGS_KEY, next);
+            if (stale()) return;
             svc.expandTo(target);
+            unlockStageRef.current = "widened";
             await doRescan();
           }
         } catch {
@@ -530,6 +595,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
       if (stale()) return;
+      // A widened wallet settles with the first applied scan that covers it.
+      if (unlockStageRef.current === "searching") unlockStageRef.current = "settled";
 
       void svc
         .subscribe(() => {
@@ -625,6 +692,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         nameLookups: settingsRef.current.nameLookups,
         // Off stays off. On is forgotten: another wallet has other addresses, so sending them is asked about afresh.
         showMyNames: settingsRef.current.showMyNames === false ? false : null,
+        notifyArrivals: settingsRef.current.notifyArrivals,
       };
       await saveKey(SETTINGS_KEY, s);
       setSettings(s);
@@ -912,6 +980,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         } catch {
           throw new NotSentError("Couldn't save the payment record, so nothing was sent.");
         }
+        // The wallet's own payment is never an arrival, whatever order the
+        // server lists it in.
+        const seen = seenRef.current;
+        if (seen) seenRef.current = { ...seen, ids: new Set([...seen.ids, plan.txid]) };
         // Any outcome but the server's answer leaves it on record.
         const txid = await svc.broadcastPayment(plan);
         // The server has it. Its record goes, unless earlier payments on its
@@ -1010,6 +1082,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       forgetEarlierPayment,
       revealMnemonic,
       passwordWaitMs,
+      arrivalPending,
+      arrivalShown,
     }),
     [
       phase,
@@ -1034,6 +1108,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       broadcastPayment,
       forgetEarlierPayment,
       revealMnemonic,
+      arrivalPending,
+      arrivalShown,
     ],
   );
 

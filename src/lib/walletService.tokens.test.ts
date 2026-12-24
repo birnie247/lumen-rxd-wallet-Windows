@@ -80,6 +80,31 @@ describe("finding tokens", () => {
     expect(scan.tokens[0]).toMatchObject({ kind: "nft", value: 1000n, ownerAddress: owner.address });
   });
 
+  it("lists every token output the indexes named, also one it could not read", async () => {
+    const svc = makeWallet();
+    const owner = svc.addresses[0];
+    const mint = mintTo(owner, "nft", 1000n);
+    const unread = "cd".repeat(32);
+    const nftHash = tokenScriptHashesFor(owner.address)[0].hash;
+    serve(
+      svc,
+      new Map([
+        [
+          nftHash,
+          [
+            { txid: mint.txid, vout: 0, value: 1000n, height: 500 },
+            { txid: unread, vout: 3, value: 1000n, height: 501 },
+          ],
+        ],
+      ]),
+      new Map(),
+      new Map([[mint.txid, mint.hex]]),
+    );
+    const scan = await svc.scan();
+    expect(scan.tokens.map((t) => t.txid)).toEqual([mint.txid]);
+    expect(scan.listedTokens).toEqual([`${mint.txid}:0`, `${unread}:3`]);
+  });
+
   it("refuses a token body that does not hash to its txid", async () => {
     const svc = makeWallet();
     const owner = svc.addresses[0];

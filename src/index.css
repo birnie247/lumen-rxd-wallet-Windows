@@ -50,3 +50,21 @@ body {
 .drag-strip input {
   -webkit-app-region: no-drag;
 }
+
+/* One glow around the balance card when a payment arrives */
+@keyframes arrival-pulse {
+  from {
+    box-shadow: 0 0 24px 4px rgba(56, 189, 248, 0.55);
+  }
+  to {
+    box-shadow: none;
+  }
+}
+.arrival-pulse {
+  animation: arrival-pulse 900ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .arrival-pulse {
+    animation: none;
+  }
+}

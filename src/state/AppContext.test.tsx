@@ -13,6 +13,9 @@ vi.mock("../lib/store", () => {
     customEndpoint: "",
     receiveIndex: 0,
     autoLockMinutes: 15,
+    nameLookups: true,
+    showMyNames: null,
+    notifyArrivals: false,
     ...(data.get("settings") as object),
   });
   return {
@@ -78,6 +81,7 @@ const result = (n: bigint) => ({
   perAddress: {},
   listed: [],
   listedConfirmed: [],
+  listedTokens: [],
   walletAddresses: [],
 });
 
