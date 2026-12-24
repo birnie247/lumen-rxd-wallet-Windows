@@ -76,6 +76,7 @@ const result = (n: bigint) => ({
   history: [],
   tokens: [],
   perAddress: {},
+  walletAddresses: [],
 });
 
 async function mount() {
