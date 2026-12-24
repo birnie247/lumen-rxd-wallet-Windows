@@ -191,8 +191,8 @@ export function SettingsView() {
           <p>Off: only the pulse inside the window.</p>
           <p>
             If no notification appears, check that notifications are allowed for Lumen in your
-            system's settings. On Windows they need the installed version on this PC: the portable
-            file alone cannot show them.
+            system's settings. On Windows they work best with the installed version on this PC: the
+            portable file alone may not show them.
           </p>
           <p>A missing notification does not mean no payment: open the wallet to be sure.</p>
         </div>
