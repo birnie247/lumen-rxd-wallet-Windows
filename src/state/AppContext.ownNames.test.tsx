@@ -40,8 +40,10 @@ vi.mock("../lib/crypto", () => ({
 vi.mock("../lib/walletService", () => ({
   WalletService: class {
     network: string;
-    constructor(_hd: unknown, _receiveIndex: number, network: string) {
+    client: { endpoint: string };
+    constructor(_hd: unknown, _receiveIndex: number, network: string, endpoint: string) {
       this.network = network;
+      this.client = { endpoint };
     }
     onConnection() {}
     async connect() {}
@@ -204,6 +206,47 @@ describe("the names this wallet holds", () => {
     await change(api, { showMyNames: true });
     expect(find).toHaveBeenCalledTimes(1);
     expect(api.current.ownNames).toEqual([ALICE]);
+  });
+
+  it("sends nothing while a change to the default server is still being saved", async () => {
+    saveSettings({ customEndpoint: OTHER_SERVER });
+    const api = await unlocked();
+    let saved!: () => void;
+    saves.wait = new Promise((resolve) => (saved = resolve));
+    let changed!: Promise<void>;
+    await act(async () => {
+      changed = api.current.updateSettings({ customEndpoint: "" });
+    });
+    expect(api.current.settings.customEndpoint).toBe(""); // the wallet is still on the other server
+    await openPage(api);
+    await serverScan();
+    await refresh(api);
+    expect(find).not.toHaveBeenCalled();
+    await act(async () => {
+      saved();
+      await changed;
+    });
+    expect(find).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing when that save fails, also after a lock and unlock", async () => {
+    saveSettings({ customEndpoint: OTHER_SERVER });
+    const api = await unlocked();
+    saves.wait = Promise.reject(new Error("the disk is full"));
+    await act(() =>
+      expect(api.current.updateSettings({ customEndpoint: "" })).rejects.toThrow("the disk is full"),
+    );
+    saves.wait = null;
+    expect(api.current.settings.customEndpoint).toBe(""); // the wallet is still on the other server
+    await openPage(api);
+    await serverScan();
+    await refresh(api);
+    expect(find).not.toHaveBeenCalled();
+    await lock(api);
+    await unlock(api);
+    expect(api.current.phase).toBe("ready");
+    await openPage(api);
+    expect(find).not.toHaveBeenCalled();
   });
 
   it("asks nothing while name lookups are off", async () => {

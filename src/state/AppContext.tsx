@@ -30,7 +30,7 @@ import {
   SETTINGS_KEY,
   type Settings,
 } from "../lib/store";
-import { resolveEndpoint } from "../lib/servers";
+import { isDefaultOperator, resolveEndpoint } from "../lib/servers";
 import { clampReceiveIndex, MAX_RECEIVE_INDEX } from "../lib/settings";
 import {
   addressesToAsk,
@@ -223,6 +223,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!svc || !known || check.running || !ownNamesEnabled(settingsRef.current)) return;
     // The settings say mainnet a moment before a testnet wallet is closed.
     if (svc.network !== "mainnet") return;
+    // They can also name the default server while the wallet is still on another
+    // operator's: until the change is saved, and for good if that save fails.
+    if (settingsRef.current.showMyNames === null && !isDefaultOperator(svc.network, svc.client.endpoint)) return;
     const addresses = addressesToAsk(known.walletAddresses, svc.currentAddress.address);
     const asked = addresses.join(",");
     if (!byUser && check.last?.asked === asked) return;
