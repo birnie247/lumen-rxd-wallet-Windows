@@ -219,10 +219,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const checkSeqRef = useRef(0);
   const checkRunningRef = useRef(false);
   /**
-   * When the quiet time began: the end of the last check that asked the second
-   * operator afresh and ended verified. Null before one, and from a check that
-   * did not end verified. A row's check that ends verified leaves it as it is:
-   * the second operator's answer it used is no newer than it was.
+   * When the quiet time began: the end of the last check that was told to ask
+   * the second operator afresh (`checkChain(true)`) and ended verified. Null
+   * before one, and from a check that did not end verified. A row's check
+   * (`checkChain(false)`) that ends verified leaves it as it is, also when the
+   * service did ask for it, because the kept answer was too old or the chain
+   * did not pass with it: that renews the answer, not the quiet time.
    */
   const quietSinceRef = useRef<number | null>(null);
   /** When the newest check of this session started. */
