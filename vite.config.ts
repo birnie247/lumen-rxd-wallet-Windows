@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -37,5 +38,9 @@ export default defineConfig({
     outDir: "dist",
     minify: !process.env.TAURI_ENV_DEBUG ? "esbuild" : false,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
+  },
+  test: {
+    // Before every test file: no test can reach the network.
+    setupFiles: ["./src/test/noNetwork.ts"],
   },
 });
