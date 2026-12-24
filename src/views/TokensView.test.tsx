@@ -147,6 +147,55 @@ describe("TokensView", () => {
   });
 });
 
+describe("another token's Transfer, reached with the keyboard under the open dialog", () => {
+  const nft: TokenHolding = { ...ft, txid: "ee".repeat(32), kind: "nft", value: 1n, refDisplay: `${"ff".repeat(32)}:7` };
+  const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft, coin: `${"c0".repeat(32)}:0` };
+  const row = (name: string) => screen.getByText(name).nextElementSibling!.textContent;
+
+  /** Both tokens listed, and the dialog opened for the FT; gives the NFT card's Transfer button. */
+  function openForFt(overrides: Record<string, unknown>) {
+    setApp({ scan: { tokens: [ft, nft], utxos: [{ value: 100_000_000n }] }, ...overrides });
+    render(<TokensView />);
+    // The dialog keeps the mouse off the cards under it, not the keyboard: Tab to a card's Transfer, Enter.
+    const [transferFt, transferNft] = screen.getAllByRole("button", { name: "Transfer" });
+    fireEvent.click(transferFt);
+    return transferNft;
+  }
+
+  it("does not change the token under an open review", async () => {
+    const prepareTransfer = vi.fn().mockResolvedValue(plan);
+    const broadcastPayment = vi.fn().mockResolvedValue({ txid: plan.txid, fee: plan.fee });
+    const transferNft = openForFt({ prepareTransfer, broadcastPayment });
+    fireEvent.change(recipient(), { target: { value: OTHER_ADDRESS } });
+    fireEvent.click(screen.getByText("Review"));
+    await screen.findByLabelText("Password");
+
+    fireEvent.click(transferNft);
+    // The review still shows the token it was signed for: its title, its label and its ref.
+    expect(screen.getByText("Confirm FT transfer")).toBeTruthy();
+    expect(row("Token")).toBe("21,000,000 units");
+    expect(row("Token ref")).toBe(ft.refDisplay);
+
+    // And what is confirmed is the plan that was prepared, for that token.
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "pw" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm transfer" }));
+    await waitFor(() => expect(broadcastPayment.mock.calls).toEqual([[plan, "pw"]]));
+    expect(prepareTransfer.mock.calls).toEqual([[ft, OTHER_ADDRESS]]);
+  });
+
+  it("does not change the token under the open form either", async () => {
+    const prepareTransfer = vi.fn().mockResolvedValue(plan);
+    const transferNft = openForFt({ prepareTransfer });
+    fireEvent.change(recipient(), { target: { value: OTHER_ADDRESS } });
+
+    fireEvent.click(transferNft);
+    expect(screen.getByText("Transfer FT")).toBeTruthy();
+    fireEvent.click(screen.getByText("Review"));
+    await screen.findByText("Confirm FT transfer");
+    expect(prepareTransfer.mock.calls).toEqual([[ft, OTHER_ADDRESS]]);
+  });
+});
+
 describe("the recipient of a token transfer", () => {
   const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft, coin: `${"c0".repeat(32)}:0` };
 
