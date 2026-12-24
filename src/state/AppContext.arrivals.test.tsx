@@ -65,6 +65,12 @@ vi.mock("../lib/walletService", () => ({
     maxSendable() {
       return 0n;
     }
+    async provenChain() {
+      return "mainnet";
+    }
+    get firstAddress() {
+      return "1x";
+    }
     get currentAddress() {
       return { address: "1x", path: "m", index: 0 };
     }
@@ -108,6 +114,7 @@ function load(history: HistoryItem[], tokens: TokenHolding[] = []): ScanResult {
     tokens,
     perAddress: {},
     listed: history.map((row) => row.txid),
+    listedConfirmed: history.filter((row) => row.height > 0).map((row) => row.txid),
     listedTokens: tokens.map((t) => `${t.txid}:${t.vout}`),
     walletAddresses: [],
   };

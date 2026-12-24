@@ -8,7 +8,11 @@ export type Recipient =
   | { kind: "invalid"; reason: string }; // a sentence for the user
 
 const MAX_LENGTH = 512;
-/** The label of a name: 3 to 63 of a-z 0-9 and hyphen, no hyphen at either end. */
+/**
+ * The label of a name: a-z 0-9 and hyphen, no hyphen at either end. It takes 3
+ * to 63 characters, and also a single one, which the lookup then answers for;
+ * it refuses two.
+ */
 export const LABEL = /^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])?$/;
 const AMOUNT = /^\d+(\.\d{1,8})?$/;
 

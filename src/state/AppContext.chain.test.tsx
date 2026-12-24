@@ -97,6 +97,12 @@ vi.mock("../lib/walletService", () => {
       maxSendable() {
         return 0n;
       }
+      async provenChain() {
+        return "mainnet";
+      }
+      get firstAddress() {
+        return "1x";
+      }
       get currentAddress() {
         return { address: "1x", path: "m", index: 0 };
       }
@@ -111,7 +117,7 @@ import { AppProvider, useApp } from "./AppContext";
 
 type Api = { current: ReturnType<typeof useApp> };
 
-const PLAN = { hex: "00", txid: "ab".repeat(32), to: "1y", amount: 1n, fee: 1n, change: 0n, outputs: [] };
+const PLAN = { hex: "00", txid: "ab".repeat(32), to: "1y", amount: 1n, fee: 1n, change: 0n, outputs: [], coin: `${"c0".repeat(32)}:0` };
 const NO_PROOF = "the server gave no proof";
 const NO_ANSWER = "the server did not answer the check";
 
@@ -131,6 +137,7 @@ function load(...history: HistoryItem[]): ScanResult {
     tokens: [],
     perAddress: {},
     listed: history.map((r) => r.txid),
+    listedConfirmed: history.filter((r) => r.height > 0).map((r) => r.txid),
     listedTokens: [],
     walletAddresses: [],
   };

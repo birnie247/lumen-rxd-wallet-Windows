@@ -58,21 +58,30 @@ const DEBOUNCE_MS = 400;
 export function useRecipient(options: {
   network: NetworkName;
   lookupsEnabled: boolean;
+  /**
+   * While true the field stays as it is: no typing, no accepting, no lookups
+   * and no answers. Only a re-check already asked for may still change it.
+   */
+  disabled?: boolean;
   onLinkAmount?: (photons: bigint) => void;
   /** For tests: stands in for resolveName. */
   resolve?: typeof resolveName;
 }): RecipientControl {
-  const { network, lookupsEnabled, onLinkAmount, resolve = resolveName } = options;
+  const { network, lookupsEnabled, disabled = false, onLinkAmount, resolve = resolveName } = options;
   const [text, setTextState] = useState("");
   // Every change to the field, even back to the same text, counts one edit:
   // the state for this render, the ref for a re-check that outlives it.
   const [edits, setEdits] = useState(0);
   const editsRef = useRef(0);
   const [found, setFound] = useState<{ name: string; result: NameResolution } | null>(null);
+  // The name whose answer `found` holds, until the field moves on from it: a
+  // field that was disabled for a while keeps that answer.
+  const answeredRef = useRef<string | null>(null);
   // The single answer the user accepted; a new answer is not accepted.
   const [accepted, setAccepted] = useState<NameResolution | null>(null);
 
   function setText(value: string) {
+    if (disabled) return;
     let next = value;
     if (/^radiant:/i.test(value.trim())) {
       const link = parseRecipient(value, network);
@@ -91,21 +100,28 @@ export function useRecipient(options: {
   const name = parsed?.kind === "name" ? parsed.name : null;
 
   useEffect(() => {
+    if (disabled) return;
+    if (name && lookupsEnabled && answeredRef.current === name) return;
+    answeredRef.current = null;
     setFound(null);
     if (!name || !lookupsEnabled) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       resolve(name, { signal: controller.signal })
-        .then((result) => setFound({ name, result }))
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          answeredRef.current = name;
+          setFound({ name, result });
+        })
         .catch(() => {
-          /* aborted: newer text has taken over */
+          /* aborted: newer text has taken over, or the field was disabled */
         });
     }, DEBOUNCE_MS);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [name, lookupsEnabled]);
+  }, [name, lookupsEnabled, disabled]);
 
   let state: RecipientState;
   if (!parsed) state = { kind: "empty" };
@@ -157,6 +173,7 @@ export function useRecipient(options: {
     address,
     payingName: address && state.kind === "name" ? state.name : null,
     accept: () => {
+      if (disabled) return;
       if (state.kind === "name" && typeof state.lookup === "object" && state.lookup.status === "single") {
         setAccepted(state.lookup);
       }
@@ -180,7 +197,21 @@ function pastedPicture(clipboard: DataTransfer): File | null {
 }
 
 /** The recipient input with its picture button, and under it what the text turned out to be. */
-export function RecipientField({ control, label = "Recipient" }: { control: RecipientControl; label?: string }) {
+export function RecipientField({
+  control,
+  label = "Recipient",
+  disabled = false,
+}: {
+  control: RecipientControl;
+  label?: string;
+  /**
+   * While true nothing goes into the field: no typing, no picture from the
+   * button, a file chooser or the clipboard, and no answer of a picture that
+   * was still being read. Pass the same to useRecipient, which then starts no
+   * lookup either.
+   */
+  disabled?: boolean;
+}) {
   const { state } = control;
   const fileInput = useRef<HTMLInputElement>(null);
   const [reading, setReading] = useState(false);
@@ -188,6 +219,9 @@ export function RecipientField({ control, label = "Recipient" }: { control: Reci
   // A read outlives the render it started in: its text goes to the control of the latest one.
   const latest = useRef(control);
   latest.current = control;
+  // Whether the field is disabled when that read ends.
+  const disabledNow = useRef(disabled);
+  disabledNow.current = disabled;
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -198,7 +232,7 @@ export function RecipientField({ control, label = "Recipient" }: { control: Reci
 
   /** Read a picture into the field. `otherText` is what the clipboard held beside it. */
   async function readPicture(picture: File, otherText = "") {
-    if (reading) return;
+    if (reading || disabled) return;
     setReading(true);
     setPictureError(null);
     const edits = control.edits();
@@ -208,6 +242,8 @@ export function RecipientField({ control, label = "Recipient" }: { control: Reci
     setReading(false);
     // The field was edited while the picture was read: the newer input wins.
     if (latest.current.edits() !== edits) return;
+    // The field is disabled by now: it holds still, and takes no answer.
+    if (disabledNow.current) return;
     const reason = read.ok ? latest.current.offer(read.text) : read.reason;
     if (reason !== null) {
       if (otherText) latest.current.setText(otherText);
@@ -216,7 +252,8 @@ export function RecipientField({ control, label = "Recipient" }: { control: Reci
   }
 
   function onPaste(e: ClipboardEvent<HTMLInputElement>) {
-    if (reading) return; // the browser pastes the text, if there is any
+    // Left to the browser: it pastes the text, if there is any, and nothing into a disabled field.
+    if (reading || disabled) return;
     const picture = pastedPicture(e.clipboardData);
     if (!picture) return;
     e.preventDefault();
@@ -239,6 +276,7 @@ export function RecipientField({ control, label = "Recipient" }: { control: Reci
                 control.setText(e.target.value);
               }}
               onPaste={onPaste}
+              disabled={disabled}
               autoCapitalize="none"
               autoCorrect="off"
               autoComplete="off"
@@ -246,7 +284,13 @@ export function RecipientField({ control, label = "Recipient" }: { control: Reci
             />
           </Field>
         </div>
-        <Button variant="subtle" className="shrink-0 px-3" onClick={() => fileInput.current?.click()} busy={reading}>
+        <Button
+          variant="subtle"
+          className="shrink-0 px-3"
+          onClick={() => fileInput.current?.click()}
+          busy={reading}
+          disabled={disabled}
+        >
           {reading ? "Reading…" : "QR picture"}
         </Button>
         <input
@@ -274,7 +318,13 @@ export function RecipientField({ control, label = "Recipient" }: { control: Reci
       )}
       {state.kind === "name" && (
         <div className="mt-2 space-y-2">
-          <NameStatus name={state.name} lookup={state.lookup} accepted={state.accepted} onAccept={control.accept} />
+          <NameStatus
+            name={state.name}
+            lookup={state.lookup}
+            accepted={state.accepted}
+            onAccept={control.accept}
+            disabled={disabled}
+          />
         </div>
       )}
     </div>
@@ -286,11 +336,13 @@ function NameStatus({
   lookup,
   accepted,
   onAccept,
+  disabled,
 }: {
   name: string;
   lookup: "off" | "resolving" | NameResolution;
   accepted: boolean;
   onAccept: () => void;
+  disabled: boolean;
 }) {
   if (lookup === "off") {
     return <p className="text-[12px] text-muted">Name lookups are off. Turn them on in Settings.</p>;
@@ -334,7 +386,7 @@ function NameStatus({
             {`Only ${lookup.answered[0]} answered. Check this address with the person you are paying.`}
           </p>
           {!accepted && (
-            <Button variant="subtle" className="px-3 py-1.5 text-[12.5px]" onClick={onAccept}>
+            <Button variant="subtle" className="px-3 py-1.5 text-[12.5px]" onClick={onAccept} disabled={disabled}>
               Use this address
             </Button>
           )}

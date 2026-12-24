@@ -4,11 +4,12 @@
  * file. (It used tauri-plugin-store, which took any path from the page.)
  *
  * Keys:
- *   vault            -> VaultBlob (encrypted mnemonic; the only sensitive data)
- *   settings         -> Settings (network, endpoint, address index, auto-lock,
- *                       name lookups, "Show my names", arrival notifications)
+ *   vault            -> VaultBlob (encrypted mnemonic; the only secret)
+ *   settings         -> Settings (network, endpoint, address index, auto-lock, name lookups,
+ *                       "Show my names", arrival notifications)
  *   passwordWait     -> the wait after wrong passwords
- *   unsettledPayment -> txid of a payment whose broadcast failed
+ *   unsettledPayment -> payments sent with no clear answer yet, per wallet and chain;
+ *                       it holds the wallet's first receive address
  *
  * A read of a file that exists but is damaged rejects: it never reads as "no
  * wallet".

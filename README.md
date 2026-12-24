@@ -36,7 +36,7 @@ uploads your seed, and the webview is locked down with a strict CSP.
 
 **Sending & receiving**
 - QR code + copy for any receive address
-- Send RXD to an address, a `.rxd` name or a `radiant:` link. A name is looked up at two servers, which must agree.
+- Send RXD to an address, a `.rxd` name or a `radiant:` link. A name is looked up at two servers. When they disagree the name is not used; when only one answers, the wallet says so and asks before it uses that answer.
 - Read a payment QR code from a picture: choose an image file, or paste a screenshot into the recipient field.
 - Shows the `.rxd` names your wallet holds, as a way to be paid.
 - Every RXD or token payment is reviewed, then confirmed with the wallet password
@@ -236,6 +236,10 @@ Keys inside it:
   (PBKDF2-SHA256, 600,000 iterations, AES-256-GCM with a random IV)
 - `settings` — network, custom endpoint, current receive index, auto-lock,
   name lookups, "Show my names", arrival notifications
+- `unsettledPayment` — per wallet and chain, the payments sent with no clear
+  answer yet: the wallet's first receive address, the payment IDs and the coin
+  they spend. It is not encrypted: all of it is public on the chain, but it
+  ties this file to that address
 
 Properties:
 
@@ -284,6 +288,8 @@ A `.rxd` name you type, paste or read from a QR code is looked up at both `rxdex
 
 Known limits: at most 100 addresses are asked about and at most 20 names are confirmed each time. An address that has never received anything except a name, and is not the current receive address, may not be asked. Anyone can send a name to your wallet, and it is then listed: hand out only a name you registered yourself. A recovery phrase can be opened under two address sets (coin type 512 or 0); only the set the wallet uses is checked.
 
+**A payment with no clear answer.** Every payment is written down before it is sent and kept until the wallet knows what became of it. When the server never answers, a later "never seen" is not taken at its word: the next payment has to spend the same coin, so only one of the two can ever confirm. While the wallet cannot tell which of them the network took, or the server does not know that coin yet, it asks you to wait and try again. If the server still does not know the coin after a day, the wallet lets the earlier payment go.
+
 ### Password policy (NIST SP 800-63B §5.1.1)
 
 Implemented in `src/lib/password.ts` and enforced in the context layer, so no
@@ -310,7 +316,7 @@ count it was encrypted with.
 |---|---|
 | Network | mainnet (testnet available; expects your own ElectrumX) |
 | ElectrumX endpoint | `wss://rxdexplorer.com` |
-| WAVE resolution API | `https://rxdexplorer.com/api` and `https://radiantcore.org/api`, must agree |
+| WAVE resolution API | `https://rxdexplorer.com/api` and `https://radiantcore.org/api`; two answers must agree, a lone answer needs your confirmation |
 | Block explorer | `https://rxdexplorer.com` (`/tx/<id>`, `/address/<addr>`) |
 | HD coin type | `512` (SLIP-0044); `0` for legacy restores |
 | Base unit | photon — 1 RXD = 100,000,000 photons |
