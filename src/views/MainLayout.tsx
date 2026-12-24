@@ -18,6 +18,7 @@ import { HistoryView } from "./HistoryView";
 import { TokensView } from "./TokensView";
 import { AddressesView } from "./AddressesView";
 import { SettingsView } from "./SettingsView";
+import { ChainNotice } from "./ChainProof";
 
 const TABS: { id: Tab; label: string; icon: (p: { size?: number; className?: string }) => JSX.Element }[] = [
   { id: "overview", label: "Overview", icon: HomeIcon },
@@ -132,6 +133,7 @@ export function MainLayout() {
               <ErrorNote text={error} onDismiss={clearError} />
             </div>
           )}
+          <ChainNotice onChangeServer={() => setTab("settings")} />
           {tab === "overview" && <OverviewView />}
           {tab === "history" && <HistoryView />}
           {tab === "tokens" && <TokensView />}

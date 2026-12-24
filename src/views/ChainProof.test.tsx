@@ -1,0 +1,264 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+
+const app = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
+vi.mock("../state/AppContext", () => ({ useApp: () => app.current }));
+
+import { ChainDetails, ChainLine, ChainNotice, chainSentence } from "./ChainProof";
+import { CHECKPOINT, type ChainResult } from "../lib/spv";
+import type { LineState } from "../lib/lineState";
+import type { HistoryItem } from "../lib/walletService";
+
+const passed: ChainResult = {
+  ok: true,
+  tip: 512_340,
+  tipHash: "ab".repeat(32),
+  checked: 40,
+  reason: "",
+  merkleRoots: new Map(),
+};
+const failed: ChainResult = {
+  ...passed,
+  ok: false,
+  reason: "no independent server could confirm the chain tip",
+};
+
+/** A payment at this height; 0 is one that is not confirmed. */
+const row = (height: number): HistoryItem => ({
+  txid: height.toString(16).padStart(64, "0"),
+  height,
+  time: 0,
+  direction: "received",
+  net: 1n,
+  counterparty: null,
+  bound: true,
+});
+const recent = [3, 2, 1].map((above) => row(CHECKPOINT.height + above));
+
+const VERIFIED: LineState = { kind: "verified", tip: 512_340 };
+const CHECKING: LineState = { kind: "checking" };
+const UNVERIFIED: LineState = { kind: "off", cause: "unverified" };
+const STALE: LineState = { kind: "off", cause: "stale" };
+
+const FAILED_SENTENCE =
+  "Could not verify the chain: no independent server could confirm the chain tip. Nothing here is proven: your balance and history are what the server reports.";
+const PASSED_SENTENCE =
+  "Chain verified to block 512,340 — 3 of 3 confirmed transactions proven. Your balance is what the server reports; it is not proven.";
+const TOKENS_NOTE = "Tokens are not proven: the Tokens tab shows what the server reports.";
+
+const refresh = vi.fn();
+
+function setApp(overrides: Record<string, unknown> = {}) {
+  app.current = {
+    chain: passed,
+    proofs: { checked: 3, proven: 3 },
+    line: VERIFIED,
+    scan: { history: recent, utxos: [], perAddress: {} },
+    scanning: false,
+    settings: { network: "mainnet", customEndpoint: "wss://node.example:50022" },
+    refresh,
+    ...overrides,
+  };
+}
+const setFailed = (overrides: Record<string, unknown> = {}) =>
+  setApp({ chain: failed, proofs: null, line: UNVERIFIED, ...overrides });
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  setApp();
+});
+afterEach(cleanup);
+
+/** The dialog's rows, by name. */
+const rows = () =>
+  Object.fromEntries(
+    screen.getAllByRole("term").map((name) => [name.textContent, name.nextElementSibling?.textContent]),
+  );
+
+describe("chainSentence", () => {
+  it("says nothing before a check has finished", () => {
+    expect(chainSentence({ chain: null, proofs: null, history: recent })).toBeNull();
+  });
+
+  it("says why the chain could not be verified, and that nothing is proven", () => {
+    expect(chainSentence({ chain: failed, proofs: null, history: recent })).toBe(FAILED_SENTENCE);
+  });
+
+  it("counts the proofs of a verified chain, and says the balance is not proven", () => {
+    expect(chainSentence({ chain: passed, proofs: { checked: 3, proven: 3 }, history: recent })).toBe(
+      PASSED_SENTENCE,
+    );
+  });
+
+  it("puts a failed proof before what it says of the chain", () => {
+    expect(
+      chainSentence({ chain: passed, proofs: { checked: 1, proven: 0 }, history: [recent[0]] }),
+    ).toBe(
+      "0 of 1 confirmed transaction proven. The chain itself is verified to block 512,340. Your balance is what the server reports; it is not proven.",
+    );
+  });
+
+  it("says so when every confirmed payment is older than the pinned block", () => {
+    expect(
+      chainSentence({
+        chain: passed,
+        proofs: { checked: 0, proven: 0 },
+        history: [row(CHECKPOINT.height - 1)],
+      }),
+    ).toBe(
+      "Chain verified to block 512,340 — transactions not proven yet. None of your confirmed payments could be checked on this computer. Your balance is what the server reports; it is not proven.",
+    );
+  });
+
+  it("does not call a payment uncheckable that confirmed since the last check", () => {
+    expect(
+      chainSentence({ chain: passed, proofs: { checked: 0, proven: 0 }, history: [recent[0]] }),
+    ).toBe(
+      "Chain verified to block 512,340 — transactions not proven yet. Your balance is what the server reports; it is not proven.",
+    );
+  });
+
+  it("has nothing to prove in a wallet with no confirmed payment", () => {
+    expect(
+      chainSentence({ chain: passed, proofs: { checked: 0, proven: 0 }, history: [row(0)] }),
+    ).toBe(
+      "Chain verified to block 512,340 — nothing confirmed to prove yet. Your balance is what the server reports; it is not proven.",
+    );
+  });
+});
+
+describe("The line in the balance card", () => {
+  it.each<[string, LineState, string, string]>([
+    ["verified", VERIFIED, "Chain verified to block 512,340", "text-good"],
+    ["checking", CHECKING, "Checking the chain…", "text-muted"],
+    ["not verified", UNVERIFIED, "Not verified", "text-warn"],
+    ["not refreshed", STALE, "Not refreshed", "text-warn"],
+  ])("draws the line with its words, and Details opens the dialog: %s", (_, line, words, colour) => {
+    setApp({ line });
+    const { container } = render(<ChainLine />);
+    expect(screen.getByText(words)).toBeTruthy();
+    expect(container.querySelector("svg")!.classList.contains(colour)).toBe(true);
+    expect(screen.queryByRole("heading")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByRole("heading").textContent).toBe(words);
+    fireEvent.click(screen.getByText("Close"));
+    expect(screen.queryByRole("heading")).toBeNull();
+  });
+
+  it("says testnet is not checked, in plain text", () => {
+    setApp({ line: null, chain: null, proofs: null });
+    const { container } = render(
+      <>
+        <ChainNotice onChangeServer={vi.fn()} />
+        <ChainLine />
+      </>,
+    );
+    expect(container.textContent).toBe("Not checked on testnet");
+    expect(container.querySelector("svg")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("The notice", () => {
+  it("puts a failed check on the page without a click", () => {
+    setFailed();
+    render(<ChainNotice onChangeServer={vi.fn()} />);
+    const notice = within(screen.getByRole("alert"));
+    expect(notice.getByText("Not verified")).toBeTruthy();
+    expect(notice.getByText(FAILED_SENTENCE)).toBeTruthy();
+  });
+
+  it.each<[string, LineState | null]>([
+    ["verified", VERIFIED],
+    ["checking", CHECKING],
+    ["not refreshed", STALE],
+    ["testnet", null],
+  ])("shows no notice while the chain is verified, checking or not refreshed, or on testnet: %s", (_, line) => {
+    setApp({ line });
+    const { container } = render(<ChainNotice onChangeServer={vi.fn()} />);
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("opens the dialog from See details, and asks for Settings from Change server", () => {
+    setFailed();
+    const onChangeServer = vi.fn();
+    render(<ChainNotice onChangeServer={onChangeServer} />);
+    fireEvent.click(screen.getByRole("button", { name: "See details" }));
+    expect(screen.getByRole("heading").textContent).toBe("Not verified");
+    expect(onChangeServer).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Change server" }));
+    expect(onChangeServer).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps its dialog open when a refresh inside it verifies the chain", () => {
+    setFailed();
+    const view = render(<ChainNotice onChangeServer={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "See details" }));
+    setApp();
+    act(() => view.rerender(<ChainNotice onChangeServer={vi.fn()} />));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("heading").textContent).toBe("Chain verified to block 512,340");
+  });
+});
+
+describe("The dialog", () => {
+  it("heads the dialog with the state's words, and holds the sentence, the note on tokens and the four rows", () => {
+    setApp({
+      scan: {
+        history: recent,
+        utxos: [...Array.from({ length: 9 }, () => ({})), { refs: ["ref"] }],
+        perAddress: { a: { txCount: 1 }, b: { txCount: 2 }, c: { txCount: 1 }, d: { txCount: 5 }, e: { txCount: 0 } },
+      },
+    });
+    render(<ChainDetails onClose={vi.fn()} />);
+    expect(screen.getByRole("heading").textContent).toBe("Chain verified to block 512,340");
+    expect(screen.getByText(PASSED_SENTENCE)).toBeTruthy();
+    expect(screen.getByText(TOKENS_NOTE)).toBeTruthy();
+    expect(rows()).toEqual({
+      Network: "Radiant mainnet",
+      "Connected to": "node.example:50022",
+      "Chain tip": "512,340",
+      UTXOs: "9 spendable outputs, 4 addresses",
+    });
+  });
+
+  it("counts one output and one address in the singular", () => {
+    setApp({ scan: { history: [], utxos: [{}], perAddress: { a: { txCount: 1 } } } });
+    render(<ChainDetails onClose={vi.fn()} />);
+    expect(rows().UTXOs).toBe("1 spendable output, 1 address");
+  });
+
+  it("has no sentence, no tip and no outputs to show before a check and a scan", () => {
+    setApp({ chain: null, proofs: null, line: CHECKING, scan: null });
+    render(<ChainDetails onClose={vi.fn()} />);
+    expect(screen.queryByText(/not proven\.$/)).toBeNull();
+    expect(screen.getByText(TOKENS_NOTE)).toBeTruthy();
+    expect(rows()).toEqual({
+      Network: "Radiant mainnet",
+      "Connected to": "node.example:50022",
+      "Chain tip": "Not checked yet",
+    });
+  });
+
+  it("claims no chain tip for a check that failed, refreshes, and closes", () => {
+    setFailed();
+    const onClose = vi.fn();
+    const view = render(<ChainDetails onClose={onClose} />);
+    expect(rows()["Chain tip"]).toBe("Not verified");
+    expect(screen.queryByText(/512,340/)).toBeNull();
+
+    const button = () => screen.getByRole("button", { name: "Refresh" }) as HTMLButtonElement;
+    fireEvent.click(button());
+    expect(refresh).toHaveBeenCalledTimes(1);
+    setFailed({ scanning: true });
+    act(() => view.rerender(<ChainDetails onClose={onClose} />));
+    expect(button().disabled).toBe(true);
+
+    fireEvent.click(screen.getByText("Close"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

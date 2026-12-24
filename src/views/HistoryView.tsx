@@ -4,8 +4,10 @@ import { useApp } from "../state/AppContext";
 import type { HistoryItem } from "../lib/walletService";
 import { fmtRxd, fmtTime, truncateMiddle } from "../lib/format";
 import {
+  AlertIcon,
   ArrowDownIcon,
   ArrowUpIcon,
+  CheckIcon,
   CopyButton,
   EmptyState,
   ExternalIcon,
@@ -66,6 +68,24 @@ export function HistoryRow({ item, network }: { item: HistoryItem; network: Netw
           {item.height === 0 && (
             <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10.5px] font-semibold text-accent">
               unconfirmed
+            </span>
+          )}
+          {item.verified === true && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-good/12 px-2 py-0.5 text-[10.5px] font-semibold text-good"
+              title="Merkle proof verified against a header chain checked back to this build's checkpoint"
+            >
+              <CheckIcon size={11} />
+              proven
+            </span>
+          )}
+          {item.verified === false && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-warn/15 px-2 py-0.5 text-[10.5px] font-semibold text-warn"
+              title={item.verifyNote}
+            >
+              <AlertIcon size={11} />
+              not proven
             </span>
           )}
         </div>
