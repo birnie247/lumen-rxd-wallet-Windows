@@ -36,7 +36,7 @@ uploads your seed, and the webview is locked down with a strict CSP.
 
 **Sending & receiving**
 - QR code + copy for any receive address
-- Send RXD to an address, a `.rxd` name or a `radiant:` link. A name is looked up at two servers, which must agree.
+- Send RXD to an address, a `.rxd` name or a `radiant:` link. A name is looked up at two servers. When they disagree the name is not used; when only one answers, the wallet says so and asks before it uses that answer.
 - Every RXD or token payment is reviewed, then confirmed with the wallet password
 - Ref-safe UTXO selection — token-bearing UTXOs are never spent as funding,
   so Glyph assets cannot be burned by accident
@@ -223,7 +223,12 @@ Keys inside it:
 - `vault` — `{ v, salt, iterations, iv, ciphertext }`: the BIP-39 mnemonic and
   coin type, encrypted with a key derived from your password
   (PBKDF2-SHA256, 600,000 iterations, AES-256-GCM with a random IV)
-- `settings` — network, custom endpoint, current receive index, auto-lock
+- `settings` — network, custom endpoint, current receive index, auto-lock,
+  name lookups
+- `unsettledPayment` — per wallet and chain, the payments sent with no clear
+  answer yet: the wallet's first receive address, the payment IDs and the coin
+  they spend. It is not encrypted: all of it is public on the chain, but it
+  ties this file to that address
 
 Properties:
 
@@ -251,6 +256,8 @@ Properties:
 
 A `.rxd` name you type or paste is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your computer's IP address. Nothing else about your wallet is sent with the lookup. Turning off name lookups in Settings stops this.
 
+**A payment with no clear answer.** Every payment is written down before it is sent and kept until the wallet knows what became of it. When the server never answers, a later "never seen" is not taken at its word: the next payment has to spend the same coin, so only one of the two can ever confirm. While the wallet cannot tell which of them the network took, or the server does not know that coin yet, it asks you to wait and try again. If the server still does not know the coin after a day, the wallet lets the earlier payment go.
+
 ### Password policy (NIST SP 800-63B §5.1.1)
 
 Implemented in `src/lib/password.ts` and enforced in the context layer, so no
@@ -277,7 +284,7 @@ count it was encrypted with.
 |---|---|
 | Network | mainnet (testnet available; expects your own ElectrumX) |
 | ElectrumX endpoint | `wss://rxdexplorer.com` |
-| WAVE resolution API | `https://rxdexplorer.com/api` and `https://radiantcore.org/api`, must agree |
+| WAVE resolution API | `https://rxdexplorer.com/api` and `https://radiantcore.org/api`; two answers must agree, a lone answer needs your confirmation |
 | Block explorer | `https://rxdexplorer.com` (`/tx/<id>`, `/address/<addr>`) |
 | HD coin type | `512` (SLIP-0044); `0` for legacy restores |
 | Base unit | photon — 1 RXD = 100,000,000 photons |
