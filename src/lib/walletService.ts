@@ -60,6 +60,12 @@ export interface HistoryItem {
   fee?: bigint;
   /** First external address involved, if any. */
   counterparty: string | null;
+  /**
+   * True when every previous transaction this row reads was fetched and hashed
+   * to its ID. A row that is not bound can show the change of the wallet's own
+   * payment as money received, so it is never counted as an arrival.
+   */
+  bound: boolean;
 }
 
 export interface TokenHolding {
@@ -115,6 +121,10 @@ export interface ScanResult {
   history: HistoryItem[];
   tokens: TokenHolding[];
   perAddress: Record<string, PerAddress>;
+  /** IDs of every transaction the server listed for the wallet's addresses, read or not, shown or not. */
+  listed: string[];
+  /** Every token output the token indexes listed, as "<txid>:<vout>", read or not. */
+  listedTokens: string[];
 }
 
 const FETCH_CONCURRENCY = 8;
@@ -306,7 +316,7 @@ export class WalletService {
     //    included).
     const historyItems = await this.buildHistory(heights, ourScripts);
     // 4) Tokens, from each known address's token indexes.
-    const tokens = await this.scanTokens(this._discovered);
+    const { tokens, listedTokens } = await this.scanTokens(this._discovered);
 
     // Unconfirmed first (they have no block time yet), then newest first.
     historyItems.sort((x, y) => {
@@ -315,7 +325,16 @@ export class WalletService {
       if (xPending !== yPending) return xPending ? -1 : 1;
       return y.time - x.time || y.height - x.height;
     });
-    return { confirmed, unconfirmed, utxos, history: historyItems, tokens, perAddress };
+    return {
+      confirmed,
+      unconfirmed,
+      utxos,
+      history: historyItems,
+      tokens,
+      perAddress,
+      listed: [...heights.keys()],
+      listedTokens,
+    };
   }
 
   /** An address is used when its RXD script or either token script has history. */
@@ -442,6 +461,7 @@ export class WalletService {
             let spent = 0n;
             let totalIn = 0n;
             let allInputsOurs = true;
+            let bound = true;
             const anyInput = tx.inputs.length > 0;
             for (const input of tx.inputs) {
               if (input.isNull?.()) {
@@ -458,6 +478,7 @@ export class WalletService {
               const po = prev?.outputs?.[input.outputIndex];
               if (!po) {
                 allInputsOurs = false;
+                bound = false;
                 continue;
               }
               const hex = po.script?.toHex?.() ?? "";
@@ -489,7 +510,7 @@ export class WalletService {
             }
 
             const time = (await this.resolveTime(height)) ?? 0;
-            items.push({ txid, height, time, direction, net, fee, counterparty });
+            items.push({ txid, height, time, direction, net, fee, counterparty, bound });
           } catch (e) {
             if (e instanceof WalletLockedError) throw e;
             // Never fail the whole scan for one tx.
@@ -508,16 +529,21 @@ export class WalletService {
    * under: the script, ref and value are the transaction's, not the server's
    * word, so a server cannot alter a real token output or slip in someone
    * else's. (Without SPV it can still list a transaction that does not exist.)
+   * `listedTokens` names every output the indexes returned, read or not.
    */
-  private async scanTokens(keys: DerivedKey[]): Promise<TokenHolding[]> {
+  private async scanTokens(
+    keys: DerivedKey[],
+  ): Promise<{ tokens: TokenHolding[]; listedTokens: string[] }> {
     const unique = [...new Map(keys.map((k) => [k.address, k])).values()];
     const queries = unique.flatMap((key) =>
       tokenScriptHashesFor(key.address).map((t) => ({ key, ...t })),
     );
-    const listed = await mapLimit(queries, FETCH_CONCURRENCY, async (q) =>
-      (await this.client.listUnspent(q.hash)).map((row) => ({ q, row })),
-    );
-    const read = await mapLimit(listed.flat(), FETCH_CONCURRENCY, async ({ q, row }) => {
+    const listed = (
+      await mapLimit(queries, FETCH_CONCURRENCY, async (q) =>
+        (await this.client.listUnspent(q.hash)).map((row) => ({ q, row })),
+      )
+    ).flat();
+    const read = await mapLimit(listed, FETCH_CONCURRENCY, async ({ q, row }) => {
       const tx = await this.parseTx(row.txid);
       const out = tx?.outputs?.[row.vout];
       if (!out) return null;
@@ -538,7 +564,10 @@ export class WalletService {
       };
       return holding;
     });
-    return read.filter((t): t is TokenHolding => t !== null);
+    return {
+      tokens: read.filter((t): t is TokenHolding => t !== null),
+      listedTokens: listed.map(({ row }) => `${row.txid}:${row.vout}`),
+    };
   }
 
   get connected(): boolean {
