@@ -148,8 +148,18 @@ const big = (value: number, count: number) => little(value, count).reverse();
 // Each header stops at the last byte its size is read from.
 const pngHeader = (width: number, height: number) =>
   Uint8Array.of(...PNG, ...big(13, 4), ...ascii("IHDR"), ...big(width, 4), ...big(height, 4));
+/** A GIF's signature and logical screen. `packed` says whether a global colour table follows, and its size. */
+const gifScreen = (width: number, height: number, packed = 0) => [
+  ...ascii("GIF89a"), ...little(width, 2), ...little(height, 2), packed, 0, 0,
+];
+/** A GIF's image descriptor, up to its height. */
+const gifImage = (left: number, top: number, width: number, height: number) => [
+  0x2c, ...little(left, 2), ...little(top, 2), ...little(width, 2), ...little(height, 2),
+];
 const gifHeader = (width: number, height: number) =>
-  Uint8Array.of(...ascii("GIF89a"), ...little(width, 2), ...little(height, 2));
+  Uint8Array.of(...gifScreen(width, height), ...gifImage(0, 0, width, height));
+/** The extension that most GIFs hold before each image. */
+const GRAPHIC_CONTROL = [0x21, 0xf9, 4, 1, 10, 0, 0, 0];
 const bmpHeader = (width: number, height: number) =>
   Uint8Array.of(...ascii("BM"), ...Array(12).fill(0), ...little(40, 4), ...little(width, 4), ...little(height, 4));
 const shortBmpHeader = (width: number, height: number) =>
@@ -182,6 +192,72 @@ describe("pixelSize", () => {
 
   it("reads a GIF's size", () => {
     expect(pixelSize(gifHeader(3840, 2160), "gif")).toEqual(screen);
+  });
+
+  it("reads a GIF's size past the extensions before its first image", () => {
+    const loops = [0x21, 0xff, 11, ...ascii("NETSCAPE2.0"), 3, 1, 0, 0, 0];
+    // Its text holds an image descriptor, which is not the picture's, over two sub-blocks.
+    const comment = [0x21, 0xfe, 9, ...gifImage(0, 0, 9000, 9000), 2, 0x2c, 0x3b, 0];
+    const image = gifImage(0, 0, 3840, 2160);
+    for (const before of [GRAPHIC_CONTROL, [...loops, ...comment, ...GRAPHIC_CONTROL], [0x21, 0xfe, 0]]) {
+      const bytes = Uint8Array.of(...gifScreen(3840, 2160), ...before, ...image);
+      expect(pixelSize(bytes, "gif")).toEqual(screen);
+    }
+  });
+
+  it("reads a GIF's size past a global colour table of each size", () => {
+    for (let n = 0; n < 8; n++) {
+      // Filled with the trailer's byte: a table skipped short or long does not lead to the image.
+      const table = Array(3 * 2 ** (n + 1)).fill(0x3b);
+      const bytes = Uint8Array.of(...gifScreen(3840, 2160, 0x80 | n), ...table, ...gifImage(0, 0, 3840, 2160));
+      expect(pixelSize(bytes, "gif"), `size ${n}`).toEqual(screen);
+      // The size bits mean nothing when no table is there; the other bits never do.
+      const none = Uint8Array.of(...gifScreen(3840, 2160, 0x78 | n), ...gifImage(0, 0, 3840, 2160));
+      expect(pixelSize(none, "gif"), `size ${n}, no table`).toEqual(screen);
+    }
+  });
+
+  it("gives a GIF's logical screen when its first frame lies inside it", () => {
+    for (const image of [gifImage(0, 0, 64, 48), gifImage(3776, 2112, 64, 48)]) {
+      expect(pixelSize(Uint8Array.of(...gifScreen(3840, 2160), ...image), "gif")).toEqual(screen);
+    }
+  });
+
+  it("finds no size in a GIF whose first frame is larger than its screen, or placed outside it", () => {
+    // Decoders extend the picture to hold such a frame.
+    for (const image of [
+      gifImage(0, 0, 65, 48),
+      gifImage(0, 0, 64, 49),
+      gifImage(1, 0, 64, 48),
+      gifImage(0, 1, 64, 48),
+      gifImage(3000, 2000, 64, 48),
+      gifImage(65_535, 65_535, 1, 1),
+    ]) {
+      const bytes = Uint8Array.of(...gifScreen(64, 48), ...GRAPHIC_CONTROL, ...image);
+      expect(pixelSize(bytes, "gif"), String(image)).toBeNull();
+    }
+  });
+
+  it("finds no size in a GIF whose first frame has no width or no height", () => {
+    for (const image of [gifImage(0, 0, 0, 48), gifImage(0, 0, 64, 0)]) {
+      expect(pixelSize(Uint8Array.of(...gifScreen(64, 48), ...image), "gif")).toBeNull();
+    }
+  });
+
+  it("finds no size in a GIF cut off before its first image", () => {
+    const table = Array(6).fill(0);
+    const whole = Uint8Array.of(...gifScreen(64, 48, 0x80), ...table, ...GRAPHIC_CONTROL, ...gifImage(0, 0, 64, 48));
+    expect(pixelSize(whole, "gif")).toEqual({ width: 64, height: 48 });
+    for (let length = 0; length < whole.length; length++) {
+      expect(pixelSize(whole.subarray(0, length), "gif"), `length ${length}`).toBeNull();
+    }
+  });
+
+  it("finds no size in a GIF that ends, or holds something else, before its first image", () => {
+    for (const block of [0x3b, 0x00, 0x20, 0x2d, 0xff]) {
+      const bytes = Uint8Array.of(...gifScreen(64, 48), block, ...gifImage(0, 0, 64, 48));
+      expect(pixelSize(bytes, "gif")).toBeNull();
+    }
   });
 
   it("reads a BMP's size, also with the rows stored top down", () => {

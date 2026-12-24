@@ -100,6 +100,30 @@ function webpSize(view: DataView): Size | null {
   }
 }
 
+/**
+ * A GIF's logical screen, given only when its first frame lies inside it: decoders extend the
+ * picture to hold a frame that does not. The walk to that frame is strict, as in a JPEG.
+ */
+function gifSize(view: DataView): Size | null {
+  const width = view.getUint16(6, true);
+  const height = view.getUint16(8, true);
+  const packed = view.getUint8(10);
+  let at = 13;
+  if (packed & 0x80) at += 3 * 2 ** ((packed & 7) + 1); // the global colour table
+  while (view.getUint8(at) === 0x21) {
+    at += 2; // an extension: past its label, then sub-blocks up to an empty one
+    while (view.getUint8(at) !== 0) at += 1 + view.getUint8(at);
+    at++;
+  }
+  if (view.getUint8(at) !== 0x2c) return null;
+  const frameWidth = view.getUint16(at + 5, true);
+  const frameHeight = view.getUint16(at + 7, true);
+  if (frameWidth === 0 || frameHeight === 0) return null;
+  if (view.getUint16(at + 1, true) + frameWidth > width) return null;
+  if (view.getUint16(at + 3, true) + frameHeight > height) return null;
+  return { width, height };
+}
+
 function bmpSize(view: DataView): Size | null {
   const headerSize = view.getUint32(14, true);
   if (headerSize === 12) {
@@ -116,7 +140,7 @@ function statedSize(view: DataView, kind: PictureKind): Size | null {
       if (view.getUint32(12) !== 0x49484452) return null; // "IHDR"
       return { width: view.getUint32(16), height: view.getUint32(20) };
     case "gif":
-      return { width: view.getUint16(6, true), height: view.getUint16(8, true) };
+      return gifSize(view);
     case "bmp":
       return bmpSize(view);
     case "webp":
