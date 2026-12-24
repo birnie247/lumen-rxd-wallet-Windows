@@ -252,13 +252,12 @@ function knowsCoin(scan: ScanResult, coin: string): boolean {
 }
 
 /**
- * Whether a refresh shows the payment `txid` in a block: a history row for
- * it with a height. The scan makes a row only from a body it has read and
- * checked against the ID, so the server does have the payment; the height is
- * the server's word.
+ * Whether a refresh lists the transaction `txid` in a block, however the
+ * server spelled it. That is the server's word alone: it knows a payment's ID
+ * from the wallet's own question, and can list it without having it.
  */
-function confirmedIn(scan: ScanResult, txid: string): boolean {
-  return scan.history.some((row) => row.height > 0 && row.txid.toLowerCase() === txid);
+function listsInBlock(scan: ScanResult, txid: string): boolean {
+  return scan.listedConfirmed.some((id) => id.toLowerCase() === txid);
 }
 
 const Ctx = createContext<AppApi | null>(null);
@@ -600,9 +599,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
    *
    * The record names every payment that was tried on that coin, not only the
    * latest. With more than one, that the server has one of them does not say
-   * which the network will confirm: only one of them in a block settles it.
-   * Until then the next payment is built on the coin while the server has
-   * none of them, and waits while it has one.
+   * which the network will confirm: only one of them in a block settles it,
+   * and it is in a block when the server lists it in one and has it. Until
+   * then the next payment is built on the coin while the server has none of
+   * them, and waits while it has one.
    *
    * Gives what the next payment is built from: the refreshed scan, when there
    * was a refresh, in place of the one on screen, and the coin it has to spend.
@@ -627,16 +627,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // Every payment on record for the coin, the oldest first. The last is the entry's own.
       const ids = idsOf(earlier);
       const { txid: own, coin } = earlier;
-      /** The first of them the server has, asked one after the other. Throws when it cannot say. */
-      const firstTheServerHas = async () => {
-        for (const txid of ids) if (await svc.paymentKnown(txid)) return txid;
-        return undefined;
-      };
       const wentOut = (txid: string) => {
         void doRescan();
         // Still on record: the user has not been told yet (forgetEarlierPayment).
         return new EarlierPaymentSentError(txid, txid !== own);
       };
+      /**
+       * The server lists a payment that it does not have, also when asked for
+       * it once more. It knows the ID from the wallet's own question, so its
+       * list alone does not show that the payment went out, or is on its way.
+       */
+      const doNotAgree = () =>
+        new Error("Couldn't check your earlier payment: the server's answers do not agree. Try again.");
       const refresh = async () => {
         try {
           return await svc.scan();
@@ -681,39 +683,57 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (holdsCoin(refreshed, coin)) return { refreshed, mustSpend: coin };
         // Gone. The payment may have reached the server since: asked once more.
         if (await svc.paymentKnown(own)) throw wentOut(own);
-        // The history names it, and the server does not have it. The server
-        // knows the ID from the wallet's own question, so its list alone does
-        // not show that the payment went out.
-        if (listsPayment(refreshed, own)) {
-          throw new Error("Couldn't check your earlier payment: the server's answers do not agree. Try again.");
-        }
+        if (listsPayment(refreshed, own)) throw doNotAgree();
         return letGo(refreshed, coin);
       }
 
       // Several payments on the coin. The server is asked about every one of
       // them, but having one does not say which the network will confirm.
-      let serverHasOne = false;
-      for (const txid of ids) if (await svc.paymentKnown(txid)) serverHasOne = true;
+      const has = new Map<string, boolean>();
+      for (const txid of ids) has.set(txid, await svc.paymentKnown(txid));
+      const hadOne = ids.some((txid) => has.get(txid));
       const refreshed = await refresh();
-      const confirmed = ids.find((txid) => confirmedIn(refreshed, txid));
-      // The entry's own payment is in a block, and the screen said "broadcast" when the server answered for it.
+      const askedAgain = new Set<string>();
+      /** Whether the server has `txid`: its first answer, or what it says when asked once more, and once only. */
+      const hasNow = async (txid: string) => {
+        if (!has.get(txid) && !askedAgain.has(txid)) {
+          askedAgain.add(txid);
+          has.set(txid, await svc.paymentKnown(txid));
+        }
+        return has.get(txid) === true;
+      };
+      const hasOneNow = async () => {
+        for (const txid of ids) if (await hasNow(txid)) return true;
+        return false;
+      };
+      const listed = (txid: string) => listsPayment(refreshed, txid) || listsInBlock(refreshed, txid);
+
+      // One is in a block: the server lists it in one, and has it. That one
+      // went out. The server's word about a block alone is not enough.
+      let confirmed: string | undefined;
+      for (const txid of ids) {
+        if (listsInBlock(refreshed, txid) && (await hasNow(txid))) {
+          confirmed = txid;
+          break;
+        }
+      }
+      // It is the entry's own, and the screen said "broadcast" when the server answered for it.
       if (confirmed === own && earlier.answered) {
         await forgetUnsettled(key, own);
+        // The form's coins and Max catch up with what this review builds from.
+        void doRescan();
         return { refreshed };
       }
       if (confirmed !== undefined) throw wentOut(confirmed);
       // None is in a block. The server has none of them and the coin is unspent: the next payment spends it too.
-      if (!serverHasOne && coin !== undefined && holdsCoin(refreshed, coin)) return { refreshed, mustSpend: coin };
-      // The server has one of them, or lists one, or has one when asked once
-      // more: one is on its way, and which is not known yet. (Several payments
-      // with no coin are not a record this wallet writes; nothing is decided
-      // for them either.)
-      if (
-        serverHasOne ||
-        ids.some((txid) => listsPayment(refreshed, txid)) ||
-        coin === undefined ||
-        (await firstTheServerHas()) !== undefined
-      ) {
+      if (!hadOne && coin !== undefined && holdsCoin(refreshed, coin)) return { refreshed, mustSpend: coin };
+      // One is listed, in a block or not, and the server does not have it, also when asked once more.
+      for (const txid of ids) if (listed(txid) && !(await hasNow(txid))) throw doNotAgree();
+      // The server has one of them, or has one when asked once more: one is on
+      // its way, and which is not known yet. (Several payments with no coin
+      // are not a record this wallet writes; nothing is decided for them
+      // either.)
+      if (hadOne || coin === undefined || (await hasOneNow())) {
         throw new Error(
           "The wallet cannot tell yet which of your recent payments the network accepted. Try again after the next block (a few minutes).",
         );

@@ -124,19 +124,19 @@ const THEIRS = { txid: "11".repeat(32), coin: `${"22".repeat(32)}:1` };
 const TIMED_OUT = "Request timed out: blockchain.transaction.broadcast";
 /**
  * What a refresh finds: the wallet's coins, the transactions the server listed
- * for it, and the history rows of those it could read.
+ * for it, and which of those it lists in a block. It describes no history
+ * row: nothing here may depend on one.
  */
-const scanOf = (utxos: unknown[] = [], listed: string[] = [], history: unknown[] = []) => ({
+const scanOf = (utxos: unknown[] = [], listed: string[] = [], inBlock: string[] = []) => ({
   confirmed: 0n,
   unconfirmed: 0n,
   utxos,
-  history,
+  history: [],
   tokens: [],
   perAddress: {},
   listed,
+  listedConfirmed: inBlock,
 });
-/** A history row for the payment `txid`: in a block at `height`, or not in one yet (0). */
-const row = (txid: string, height: number) => ({ txid, height, time: 0, direction: "sent", net: 0n, counterparty: null });
 const wentOut = (txid: string) =>
   `Your previous payment went out after all (transaction ${txid}). Check your balance before sending again.`;
 const earlierWentOut = (txid: string) =>
@@ -1140,14 +1140,16 @@ describe("an earlier payment the server has never seen", () => {
     expect(((await review(api, OTHER_ADDRESS, RXD / 2n)) as Error).message).toBe(DO_NOT_AGREE);
     expect(disk.get("unsettledPayment")).toEqual({ [KEY]: fresh });
 
-    // Several payments, and a history row names one of them in capitals, in a block: it went out.
+    // Several payments. The server names one of them in capitals as in a block, and has it: it went out.
     disk.set("unsettledPayment", { [KEY]: BOTH });
-    svc.scan.mockResolvedValue(scanOf([LARGE], [T1.toUpperCase()], [row(T1.toUpperCase(), 800)]));
+    serverHas(T1);
+    svc.scan.mockResolvedValue(scanOf([LARGE], [T1.toUpperCase()], [T1.toUpperCase()]));
     const error = await review(api, OTHER_ADDRESS, RXD / 2n);
     expect(error).toBeInstanceOf(EarlierPaymentSentError);
     expect((error as EarlierPaymentSentError).txid).toBe(T1);
 
     // The transaction that made the coin is named in capitals: the server knows the coin.
+    serverHas();
     disk.set("unsettledPayment", { [KEY]: fresh });
     svc.scan.mockResolvedValue(scanOf([LARGE], [SMALL.txid.toUpperCase()]));
     expect(spentBy((await planFor(api, RXD / 2n)).hex)).toEqual([coin(LARGE)]);
@@ -1260,7 +1262,7 @@ describe("several payments on one coin", () => {
 
     // The server has the second payment, not yet in a block. That does not say which of them will confirm.
     serverHas(P2);
-    svc.scan.mockResolvedValue(scanOf([LARGE], [SMALL.txid, P2], [row(P2, 0)]));
+    svc.scan.mockResolvedValue(scanOf([LARGE], [SMALL.txid, P2]));
     const error = await review(api, OTHER_ADDRESS, RXD / 2n);
     expect(error).not.toBeInstanceOf(EarlierPaymentSentError);
     expect((error as Error).message).toBe(WAIT_FOR_A_BLOCK);
@@ -1273,10 +1275,12 @@ describe("several payments on one coin", () => {
     svc.scan.mockResolvedValue(scanOf([LARGE, SMALL], [SMALL.txid]));
     expect(((await review(api, OTHER_ADDRESS, RXD / 2n)) as Error).message).toBe(WAIT_FOR_A_BLOCK);
 
-    // It has neither, the coin is gone, and the history names one of them.
-    serverHas();
+    // It had neither, the coin is gone, and the history names one of them. Asked for that one once more, it has it.
+    svc.paymentKnown.mockReset();
+    svc.paymentKnown.mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockResolvedValue(true);
     svc.scan.mockResolvedValue(scanOf([LARGE], [SMALL.txid, T1]));
     expect(((await review(api, OTHER_ADDRESS, RXD / 2n)) as Error).message).toBe(WAIT_FOR_A_BLOCK);
+    expect(svc.paymentKnown.mock.calls).toEqual([[T1], [P2], [T1]]);
 
     // It has neither and lists neither, the coin is gone, and asked once more it has one.
     svc.paymentKnown.mockReset();
@@ -1295,7 +1299,7 @@ describe("several payments on one coin", () => {
     serverHas(T1);
     svc.scan
       .mockResolvedValueOnce(scanOf([LARGE, SMALL]))
-      .mockResolvedValue(scanOf([LARGE], [SMALL.txid, T1], [row(T1, 800)]));
+      .mockResolvedValue(scanOf([LARGE], [SMALL.txid, T1], [T1]));
     const api = await unlocked();
     const error = await review(api, OTHER_ADDRESS, RXD / 2n);
     expect(error).toBeInstanceOf(EarlierPaymentSentError);
@@ -1320,7 +1324,7 @@ describe("several payments on one coin", () => {
     serverHas(P2);
     svc.scan
       .mockResolvedValueOnce(scanOf([LARGE, SMALL]))
-      .mockResolvedValue(scanOf([LARGE], [SMALL.txid, P2], [row(P2, 800)]));
+      .mockResolvedValue(scanOf([LARGE], [SMALL.txid, P2], [P2]));
     const api = await unlocked();
     const error = await review(api, OTHER_ADDRESS, RXD / 2n);
     expect(error).toBeInstanceOf(EarlierPaymentSentError);
@@ -1337,7 +1341,7 @@ describe("several payments on one coin", () => {
     serverHas(P2);
     svc.scan
       .mockResolvedValueOnce(scanOf([LARGE, SMALL]))
-      .mockResolvedValue(scanOf([LARGE], [SMALL.txid, P2], [row(P2, 800)]));
+      .mockResolvedValue(scanOf([LARGE], [SMALL.txid, P2], [P2]));
     const api = await unlocked();
     const plan = await planFor(api, RXD / 2n);
     expect(svc.paymentKnown.mock.calls).toEqual([[T1], [P2]]);
@@ -1345,6 +1349,74 @@ describe("several payments on one coin", () => {
     // The review goes on freely, from the coins the refresh found.
     expect(spentBy(plan.hex)).toEqual([coin(LARGE)]);
     expect(svc.buildPayment.mock.lastCall?.[3]).toBeUndefined();
+    // The form's coins catch up with what the review was built from.
+    await waitFor(() => expect(api.current.scan?.utxos).toEqual([LARGE]));
+  });
+
+  it("knows a payment is confirmed when the scan describes no row for it", async () => {
+    disk.set("unsettledPayment", { [KEY]: ANSWERED });
+    // The first payment is in a block and the server has it. The scan has no row for it: the
+    // wallet has had two hundred newer transactions since, or its body could not be read just then.
+    serverHas(T1);
+    const inABlock = scanOf([LARGE], [SMALL.txid, T1], [T1]);
+    expect(inABlock.history).toEqual([]);
+    svc.scan.mockResolvedValueOnce(scanOf([LARGE, SMALL])).mockResolvedValue(inABlock);
+    const api = await unlocked();
+    const error = await review(api, OTHER_ADDRESS, RXD / 2n);
+    expect(error).toBeInstanceOf(EarlierPaymentSentError);
+    expect((error as EarlierPaymentSentError).txid).toBe(T1);
+    expect((error as Error).message).toBe(earlierWentOut(T1));
+    expect(svc.paymentKnown.mock.calls).toEqual([[T1], [P2]]);
+
+    // The same when the server did not have it at first, and has it when asked for it again.
+    svc.paymentKnown.mockReset();
+    svc.paymentKnown.mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockResolvedValue(true);
+    const again = await review(api, OTHER_ADDRESS, RXD / 2n);
+    expect(again).toBeInstanceOf(EarlierPaymentSentError);
+    expect((again as EarlierPaymentSentError).txid).toBe(T1);
+    expect(svc.paymentKnown.mock.calls).toEqual([[T1], [P2], [T1]]);
+
+    expect(svc.buildPayment).not.toHaveBeenCalled();
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: ANSWERED });
+  });
+
+  it("does not take the server's word alone that a payment is in a block", async () => {
+    disk.set("unsettledPayment", { [KEY]: ANSWERED });
+    // The server lists the first payment in a block, and does not have it, asked twice.
+    svc.scan
+      .mockResolvedValueOnce(scanOf([LARGE, SMALL]))
+      .mockResolvedValue(scanOf([LARGE], [SMALL.txid, T1], [T1]));
+    const api = await unlocked();
+    const error = await review(api, OTHER_ADDRESS, RXD / 2n);
+    expect(error).not.toBeInstanceOf(EarlierPaymentSentError);
+    expect((error as Error).message).toBe(DO_NOT_AGREE);
+    expect(svc.paymentKnown.mock.calls).toEqual([[T1], [P2], [T1]]);
+    expect(svc.buildPayment).not.toHaveBeenCalled();
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: ANSWERED });
+
+    // While the coin is still unspent the next payment is built on it, as for any payment the server does not have.
+    svc.scan.mockResolvedValue(scanOf([LARGE, SMALL], [SMALL.txid, T1], [T1]));
+    expect(spentBy((await planFor(api, RXD / 2n)).hex)).toEqual([coin(SMALL)]);
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: ANSWERED });
+  });
+
+  it("says the server's answers do not agree when it lists a payment it does not have, among several", async () => {
+    disk.set("unsettledPayment", { [KEY]: ANSWERED });
+    // The coin is gone. The history names the first payment, in no block yet. The server does not have it, asked twice.
+    svc.scan.mockResolvedValueOnce(scanOf([LARGE, SMALL])).mockResolvedValue(scanOf([LARGE], [SMALL.txid, T1]));
+    const api = await unlocked();
+    const error = await review(api, OTHER_ADDRESS, RXD / 2n);
+    expect((error as Error).message).toBe(DO_NOT_AGREE);
+    // And the review shows it word for word.
+    expect(friendly(error)).toBe(DO_NOT_AGREE);
+    expect(svc.paymentKnown.mock.calls).toEqual([[T1], [P2], [T1]]);
+
+    // The same when it has the other one: what it lists and what it has still do not agree.
+    serverHas(P2);
+    expect(((await review(api, OTHER_ADDRESS, RXD / 2n)) as Error).message).toBe(DO_NOT_AGREE);
+
+    expect(svc.buildPayment).not.toHaveBeenCalled();
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: ANSWERED });
   });
 
   it("forgets every payment on a coin that something else spent, once the server has been asked about each again", async () => {

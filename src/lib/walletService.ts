@@ -124,6 +124,8 @@ export interface ScanResult {
   perAddress: Record<string, PerAddress>;
   /** IDs of every transaction the server listed for the wallet's addresses, read or not, shown or not. */
   listed: string[];
+  /** Those of listed that the server lists in a block. */
+  listedConfirmed: string[];
 }
 
 const FETCH_CONCURRENCY = 8;
@@ -356,6 +358,7 @@ export class WalletService {
       tokens,
       perAddress,
       listed: [...heights.keys()],
+      listedConfirmed: [...heights].filter(([, height]) => height > 0).map(([txid]) => txid),
     };
   }
 
