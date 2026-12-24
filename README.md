@@ -250,9 +250,9 @@ Properties:
 
 **The default server is the maintainer's own.** `rxdexplorer.com` is run by the author of this wallet. A wallet on the default server shows that server its addresses and its IP address, as any ElectrumX server sees them. If you would rather use another operator, enter its server in Settings, under Network & server.
 
-A `.rxd` name you type or paste is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your computer's IP address. Nothing else about your wallet is sent with the lookup. Turning off name lookups in Settings stops this.
+A `.rxd` name you type, paste or read from a QR code is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your computer's IP address. Nothing else about your wallet is sent with the lookup. Turning off name lookups in Settings stops this.
 
-**QR codes from pictures.** A QR code is read from a picture on this computer. The picture is not uploaded and not stored. A screenshot or a saved picture of a code reads reliably; a photograph of a screen or of paper may not. What the code says is checked exactly like text you type, and you see the full address before you pay.
+**QR codes from pictures.** A QR code is read from a picture on this computer. PNG, JPEG, WebP, GIF and BMP pictures are read, up to 40 MB and 50 million pixels. The picture is not uploaded and not stored. A screenshot or a saved picture of a code reads reliably; a photograph of a screen or of paper may not. What the code says is checked exactly like text you type, and you see the full address before you pay.
 
 ### Password policy (NIST SP 800-63B §5.1.1)
 
