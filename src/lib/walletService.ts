@@ -162,7 +162,7 @@ function wrongDestination(): Error {
  * A coin as "<txid>:<vout>". Its ID comes from the server, spelled as the
  * server chose: in lowercase here, the one form a payment's record keeps.
  */
-function coinOf(utxo: { txid: string; vout: number }): string {
+export function coinOf(utxo: { txid: string; vout: number }): string {
   return `${utxo.txid.toLowerCase()}:${utxo.vout}`;
 }
 

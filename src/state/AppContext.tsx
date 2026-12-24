@@ -50,6 +50,7 @@ import {
 } from "../lib/passwordWait";
 import {
   WalletService,
+  coinOf,
   type PaymentPlan,
   type ScanResult,
   type TokenHolding,
@@ -123,16 +124,35 @@ async function unsettledKeyOf(svc: WalletService): Promise<string> {
 }
 
 /**
- * The stored payment records, read for the wallet and chain of `key`. A bare
- * ID from an older version becomes that key's entry and is stored so at once:
- * left as it was, another chain's session would take it over later, and drop
- * it when its own server has never seen it.
+ * The updates of the payment record, one after the other in the order they
+ * were asked for. Each reads the record and then writes it, in two storage
+ * calls: two at once would both read the same record, and the one that wrote
+ * last would undo the other. An update that fails is reported to its own
+ * caller, and the next one runs all the same.
  */
-async function loadUnsettled(key: string): Promise<UnsettledMap> {
+let recordUpdates: Promise<unknown> = Promise.resolve();
+function inTurn<T>(update: () => Promise<T>): Promise<T> {
+  const done = recordUpdates.then(update);
+  recordUpdates = done.catch(() => undefined);
+  return done;
+}
+
+/**
+ * What is stored, read for the wallet and chain of `key`, as a step of an
+ * update that has its turn. A bare ID from an older version becomes that key's
+ * entry and is stored so at once: left as it was, another chain's session
+ * would take it over later, and drop it when its own server has never seen it.
+ */
+async function readRecord(key: string): Promise<UnsettledMap> {
   const stored = await loadKey<unknown>(UNSETTLED_KEY);
   const map = readUnsettled(stored, key);
   if (typeof stored === "string" && map[key]) await saveKey(UNSETTLED_KEY, map);
   return map;
+}
+
+/** The stored payment records, read for the wallet and chain of `key` once the updates before it have ended. */
+function loadUnsettled(key: string): Promise<UnsettledMap> {
+  return inTurn(() => readRecord(key));
 }
 
 /**
@@ -140,14 +160,16 @@ async function loadUnsettled(key: string): Promise<UnsettledMap> {
  * payments on record for the same coin stay on record with it, as its earlier
  * ones: any of them may still be the one that goes out.
  */
-async function recordUnsettled(key: string, payment: { txid: string; coin: string }): Promise<void> {
-  const stored = await loadUnsettled(key);
-  const entry = entryFor(payment, stored[key]);
-  // A backstop: the wallet service builds well-formed entries. One that would
-  // be dropped when read back, or read without its earlier payments, is no
-  // record, and nothing may be sent on it.
-  if (!readsBack(entry)) throw new Error("The payment record is not well formed");
-  await saveKey(UNSETTLED_KEY, { ...stored, [key]: entry });
+function recordUnsettled(key: string, payment: { txid: string; coin: string }): Promise<void> {
+  return inTurn(async () => {
+    const stored = await readRecord(key);
+    const entry = entryFor(payment, stored[key]);
+    // A backstop: the wallet service builds well-formed entries. One that would
+    // be dropped when read back, or read without its earlier payments, is no
+    // record, and nothing may be sent on it.
+    if (!readsBack(entry)) throw new Error("The payment record is not well formed");
+    await saveKey(UNSETTLED_KEY, { ...stored, [key]: entry });
+  });
 }
 
 /**
@@ -155,21 +177,23 @@ async function recordUnsettled(key: string, payment: { txid: string; coin: strin
  * with `orEarlier` also one of the earlier payments on its coin. The records
  * of other wallets and chains stay.
  */
-async function forgetUnsettled(key: string, txid: string, { orEarlier = false } = {}): Promise<void> {
-  const map = await loadUnsettled(key);
-  const entry = map[key];
-  if (!entry || !(orEarlier ? idsOf(entry) : [entry.txid]).includes(txid)) return;
-  delete map[key];
-  if (Object.keys(map).length > 0) await saveKey(UNSETTLED_KEY, map);
-  else await removeKey(UNSETTLED_KEY);
+function forgetUnsettled(key: string, txid: string, { orEarlier = false } = {}): Promise<void> {
+  return inTurn(async () => {
+    const map = await readRecord(key);
+    const entry = map[key];
+    if (!entry || !(orEarlier ? idsOf(entry) : [entry.txid]).includes(txid)) return;
+    delete map[key];
+    if (Object.keys(map).length > 0) await saveKey(UNSETTLED_KEY, map);
+    else await removeKey(UNSETTLED_KEY);
+  });
 }
 
 /**
  * Whether a refresh still shows `coin` unspent. A payment's record spells a
- * coin in lowercase; a scan's coins are as the server spelled them.
+ * coin as coinOf does; a scan's coins are as the server spelled them.
  */
 function holdsCoin(scan: ScanResult, coin: string): boolean {
-  return scan.utxos.some((u) => `${u.txid.toLowerCase()}:${u.vout}` === coin);
+  return scan.utxos.some((u) => coinOf(u) === coin);
 }
 
 /** Whether a refresh lists the payment `txid` among the wallet's transactions, however the server spelled it. */
@@ -224,10 +248,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * first was still on its way; a review that found no record yet would build
    * a second payment while the first went out.
    *
-   * The screens send one payment at a time. The markers do not rely on that.
-   * The record does: it has one entry for a wallet and chain, so a payment
-   * sent beside another would take the other's place on record, unless both
-   * spend the same coin.
+   * One payment is sent at a time, whatever the screens allow: a second one
+   * confirmed while the first is still being sent is refused (broadcastPayment).
+   * The record has one entry for a wallet and chain, and a payment sent beside
+   * another on a different coin would take the other's place on it.
    */
   const sendingRef = useRef(new Set<Promise<void>>());
 
@@ -560,7 +584,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         refreshed = await svc.scan();
       } catch {
-        // Nothing is decided, and the payments stay on record.
+        // Nothing is decided, and the payments stay on record. The service
+        // refuses once the wallet has locked or changed: this review then
+        // belongs to the old one, as above.
+        if (session !== sessionRef.current) throw new Error("Wallet is locked");
         throw new Error("Couldn't check your earlier payment: the wallet could not refresh. Try again.");
       }
       // Unspent: none of them has gone out, as far as this server knows.
@@ -600,6 +627,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const broadcastPayment = useCallback(
     async (plan: PaymentPlan | TokenTransferPlan, password: string) => {
+      // One at a time (see sendingRef). Nothing of this one is looked at, recorded or sent.
+      if (sendingRef.current.size > 0) {
+        throw new NotSentError("Another payment is still being sent. Wait for it to finish.");
+      }
       // On guard from here, before anything is waited for, until this send has
       // ended: a review started meanwhile waits (see sendingRef).
       let ended!: () => void;

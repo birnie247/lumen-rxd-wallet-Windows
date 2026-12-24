@@ -10,8 +10,14 @@ const RIGHT = "the right password";
 const disk = vi.hoisted(() => new Map<string, unknown>());
 /** What the store saved and what the server was sent, in the order it happened. */
 const calls = vi.hoisted(() => [] as string[]);
-/** Which store commands fail, as when the disk is full: none, unless a test says so. */
-const store = vi.hoisted(() => ({ fails: (_cmd: string, _key: string): boolean => false }));
+/**
+ * Which store commands fail, as when the disk is full, and which are held up
+ * on their way to the disk, and until when: none, unless a test says so.
+ */
+const store = vi.hoisted(() => ({
+  fails: (_cmd: string, _key: string): boolean => false,
+  held: (_cmd: string, _key: string): Promise<void> | undefined => undefined,
+}));
 const svc = vi.hoisted(() => ({
   firstAddress: "",
   provenChain: null as unknown as AnyFn,
@@ -31,6 +37,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (cmd: string, args: { key: string; value?: unknown }) => {
     const copy = (value: unknown) => JSON.parse(JSON.stringify(value));
     if (cmd !== "storage_get") await new Promise((written) => setTimeout(written));
+    await store.held(cmd, args.key);
     // Tauri rejects with the command's error string.
     if (store.fails(cmd, args.key)) throw "The wallet file could not be read or saved";
     if (cmd === "storage_get") return disk.has(args.key) ? copy(disk.get(args.key)) : null;
@@ -50,7 +57,9 @@ vi.mock("../lib/crypto", () => ({
   },
   encryptPayload: async () => ({ v: 1 }),
 }));
-vi.mock("../lib/walletService", () => ({
+vi.mock("../lib/walletService", async (importOriginal) => ({
+  // How a coin is spelled is the real module's own.
+  coinOf: (await importOriginal<typeof import("../lib/walletService")>()).coinOf,
   WalletService: class {
     provenChain = () => svc.provenChain();
     paymentKnown = (txid: string) => svc.paymentKnown(txid);
@@ -126,6 +135,7 @@ beforeEach(() => {
   disk.set("vault", { v: 1 });
   calls.length = 0;
   store.fails = () => false;
+  store.held = () => undefined;
   svc.firstAddress = FIRST;
   svc.provenChain = vi.fn(async () => "mainnet");
   svc.paymentKnown = vi.fn();
@@ -185,7 +195,7 @@ async function send(api: Api): Promise<unknown> {
  * Confirm a reviewed payment, up to where the server has it and has not
  * answered. Gives the two ways the send can end, and its outcome once it has.
  */
-async function confirmInFlight(api: Api, plan = PLAN) {
+async function confirmInFlight(api: Api, plan: PaymentPlan = PLAN) {
   let answer!: (txid: string) => void;
   let fail!: (e: Error) => void;
   const sent = svc.broadcastPayment.mock.calls.length;
@@ -212,10 +222,10 @@ async function sendInFlight(api: Api) {
 }
 
 /** A review started now, and not waited for: whether it has ended, and with what. */
-function startReview(api: Api) {
+function startReview(api: Api, to = "1y", amount = 1n) {
   const started = { ended: false, outcome: undefined as unknown };
   const done = api.current
-    .prepareSend("1y", 1n)
+    .prepareSend(to, amount)
     .catch((e: unknown) => e)
     .then((outcome) => Object.assign(started, { ended: true, outcome }));
   return Object.assign(started, { done });
@@ -512,70 +522,46 @@ describe("the guard on a payment being sent", () => {
     expect(disk.get("unsettledPayment")).toEqual({ [KEY]: RECORD });
   });
 
-  // The screens allow one payment at a time. These two force a second one out beside the first.
+  /** Another payment, reviewed before, on the same coin. */
   const NEWER = { ...PLAN, txid: "ef".repeat(32) };
 
-  it("keeps the newer payment's marker when an older send ends", async () => {
+  it("refuses a second send while one is being sent", async () => {
     const api = await unlocked();
-    const older = await sendInFlight(api);
-    const newer = await confirmInFlight(api, NEWER);
-    const out = serverSeesItLater();
+    const first = await sendInFlight(api);
+    // A payment reviewed before is confirmed beside it. Its password is not even looked at.
+    let refused: unknown;
     await act(async () => {
-      older.fail(new Error(TIMED_OUT));
-      await older.outcome;
+      refused = await api.current.broadcastPayment(NEWER, "not the password").catch((e: unknown) => e);
     });
+    expect(refused).toBeInstanceOf(NotSentError);
+    expect((refused as Error).message).toBe("Another payment is still being sent. Wait for it to finish.");
+    expect(friendly(refused)).toBe("Another payment is still being sent. Wait for it to finish.");
+    expect(disk.has("passwordWait")).toBe(false);
+    // Nothing more was recorded or sent.
+    expect(calls).toEqual(["save unsettledPayment", "broadcast"]);
+    expect(svc.broadcastPayment).toHaveBeenCalledTimes(1);
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: RECORD });
 
+    // The refused one took nothing from the first one's guard: a review still waits for it.
+    const out = serverSeesItLater();
     let second!: ReturnType<typeof startReview>;
     await act(async () => {
       second = startReview(api);
       await meanwhile();
     });
-    // The newer one is still with the server: the review waits for it.
     expect(svc.paymentKnown).not.toHaveBeenCalled();
     expect(second.ended).toBe(false);
-    // Both spend the same coin, so the newer one's record keeps the older one's ID.
-    expect(disk.get("unsettledPayment")).toEqual({
-      [KEY]: { txid: NEWER.txid, coin: NEWER.coin, earlier: [PLAN.txid] },
-    });
-
     await act(async () => {
       out.sending = false;
-      newer.fail(new Error(TIMED_OUT));
-      await newer.outcome;
+      first.fail(new Error(TIMED_OUT));
+      await first.outcome;
       await second.done;
     });
     expect(second.outcome).toBeInstanceOf(EarlierPaymentSentError);
-    // Asked about in the order they were sent, and the server has the older one.
-    expect(svc.paymentKnown.mock.calls).toEqual([[PLAN.txid]]);
-  });
 
-  it("keeps the older payment's marker when the newer send ends first", async () => {
-    const api = await unlocked();
-    const older = await sendInFlight(api);
-    const newer = await confirmInFlight(api, NEWER);
-    const out = serverSeesItLater();
-    await act(async () => {
-      newer.fail(new Error(TIMED_OUT));
-      await newer.outcome;
-    });
-
-    let second!: ReturnType<typeof startReview>;
-    await act(async () => {
-      second = startReview(api);
-      await meanwhile();
-    });
-    // The older one is still with the server: the review waits for it.
-    expect(svc.paymentKnown).not.toHaveBeenCalled();
-    expect(second.ended).toBe(false);
-    expect(svc.buildPayment).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      out.sending = false;
-      older.fail(new Error(TIMED_OUT));
-      await older.outcome;
-      await second.done;
-    });
-    expect(second.outcome).toBeInstanceOf(EarlierPaymentSentError);
+    // Once the first has ended, a payment can be sent again.
+    await confirm(api, NEWER);
+    expect(svc.broadcastPayment).toHaveBeenCalledTimes(2);
   });
 
   it("stops a waiting review when the wallet locks, and removes nothing", async () => {
@@ -633,6 +619,61 @@ describe("the guard on a payment being sent", () => {
     store.fails = () => false;
     expect(await reviewNow()).toBe(PLAN);
     expect(svc.broadcastPayment).not.toHaveBeenCalled();
+  });
+});
+
+describe("updates of the payment record", () => {
+  /** Another payment, on the same coin as PLAN. */
+  const NEWER = { ...PLAN, txid: "ef".repeat(32) };
+
+  it("two updates of the record at once both land", async () => {
+    // PLAN is on record, and the user has just been told that it went out.
+    disk.set("unsettledPayment", { [KEY]: RECORD });
+    const api = await unlocked();
+    // Forgetting it is slow on its way to the disk...
+    let land!: () => void;
+    const slow = new Promise<void>((arrived) => (land = arrived));
+    store.held = (cmd, key) => (cmd === "storage_delete" && key === "unsettledPayment" ? slow : undefined);
+    let forgotten!: Promise<void>;
+    let sent!: Promise<unknown>;
+    await act(async () => {
+      forgotten = api.current.forgetEarlierPayment(PLAN.txid);
+      await meanwhile();
+      // ...and meanwhile another payment is confirmed, which has to be put on record.
+      sent = api.current.broadcastPayment(NEWER, RIGHT).catch((e: unknown) => e);
+      await meanwhile();
+    });
+    // It waits its turn: read now, the record would still name PLAN, and the
+    // slow update would then wipe what was written from it.
+    expect(calls).toEqual([]);
+    await act(async () => {
+      land();
+      await forgotten;
+      await sent;
+    });
+    // Both landed, in the order they were asked for: PLAN is forgotten, and NEWER is on record alone.
+    expect(calls).toEqual(["save unsettledPayment", "broadcast"]);
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: { txid: NEWER.txid, coin: NEWER.coin } });
+  });
+
+  it("an update that fails is reported to its own caller, and does not hold up the next", async () => {
+    disk.set("unsettledPayment", { [KEY]: RECORD });
+    const api = await unlocked();
+    store.fails = (cmd, key) => cmd === "storage_delete" && key === "unsettledPayment";
+    let failed: unknown;
+    let sent!: Promise<unknown>;
+    await act(async () => {
+      const forgotten = api.current.forgetEarlierPayment(PLAN.txid).catch((e: unknown) => e);
+      sent = api.current.broadcastPayment(NEWER, RIGHT).catch((e: unknown) => e);
+      failed = await forgotten;
+      await sent;
+    });
+    expect(String(failed)).toMatch(/could not be read or saved/);
+    // The payment was put on record all the same, with the one that could not be forgotten, and sent.
+    expect(calls).toEqual(["save unsettledPayment", "broadcast"]);
+    expect(disk.get("unsettledPayment")).toEqual({
+      [KEY]: { txid: NEWER.txid, coin: NEWER.coin, earlier: [PLAN.txid] },
+    });
   });
 });
 
@@ -919,6 +960,53 @@ describe("an earlier payment the server has never seen", () => {
     svc.scan.mockResolvedValue(scanOf([LARGE, SMALL]));
     expect(spentBy((await planFor(api, RXD / 2n)).hex)).toEqual([coin(SMALL)]);
     expect(disk.get("unsettledPayment")).toEqual({ [KEY]: EARLIER });
+  });
+
+  it("says the wallet is locked when it locked during the refresh", async () => {
+    disk.set("unsettledPayment", { [KEY]: EARLIER });
+    svc.scan.mockResolvedValueOnce(scanOf([LARGE, SMALL]));
+    const api = await unlocked();
+    // The wallet locks while the refresh is asking, and the service refuses from then on.
+    svc.scan.mockImplementation(async () => {
+      api.current.lock();
+      throw new Error("Wallet locked");
+    });
+    const error = await review(api, OTHER_ADDRESS, RXD / 2n);
+    expect(api.current.phase).toBe("unlock");
+    expect((error as Error).message).toBe("Wallet is locked");
+    expect(svc.buildPayment).not.toHaveBeenCalled();
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: EARLIER });
+  });
+
+  it("a review that waited on a send that failed builds on the same coin, and the record stays", async () => {
+    // The wallet pays from its only coin.
+    svc.scan.mockResolvedValue(scanOf([SMALL]));
+    const api = await unlocked();
+    const first = await planFor(api, RXD / 2n);
+    const flight = await confirmInFlight(api, first);
+    // A review is started while that payment is being sent: it waits.
+    let second!: ReturnType<typeof startReview>;
+    await act(async () => {
+      second = startReview(api, OTHER_ADDRESS, RXD / 4n);
+      await meanwhile();
+    });
+    expect(second.ended).toBe(false);
+    expect(svc.paymentKnown).not.toHaveBeenCalled();
+    expect(svc.buildPayment).toHaveBeenCalledTimes(1);
+
+    // The send fails. The server has never seen the payment, and a larger coin has arrived.
+    svc.scan.mockResolvedValue(scanOf([LARGE, SMALL]));
+    await act(async () => {
+      flight.fail(new Error(TIMED_OUT));
+      await flight.outcome;
+      await second.done;
+    });
+    // The review that waited is built on the coin of the payment that failed...
+    expect(svc.paymentKnown.mock.calls).toEqual([[first.txid]]);
+    expect(second.outcome).not.toBeInstanceOf(Error);
+    expect(spentBy((second.outcome as PaymentPlan).hex)).toEqual([coin(SMALL)]);
+    // ...and that payment stays on record.
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: { txid: first.txid, coin: coin(SMALL) } });
   });
 
   it("treats an old record with no coin as before", async () => {
