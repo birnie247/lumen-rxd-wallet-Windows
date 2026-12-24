@@ -31,12 +31,14 @@ import {
   DUST_LIMIT,
   MIN_RELAY_FEE_RATE,
   type DerivedKey,
+  type ElectrumClientOptions,
   type NetworkName,
   type Utxo,
 } from "@radiant-core/sdk";
 import { checkAddress } from "./address";
 import { LockableElectrumClient, WalletLockedError } from "./client";
 import { checkServerChain } from "./network";
+import { NO_SERVER_MESSAGE } from "./servers";
 import { bodyMatchesTxid } from "./txid";
 
 /** A UTXO tagged with the wallet address it was found under. */
@@ -194,15 +196,22 @@ export class WalletService {
   private watched = new Set<string>();
   private onChange: (() => void) | null = null;
 
+  /**
+   * `endpoint` is the server to use, from resolveEndpoint(); "" means the
+   * network has none, and the wallet then never connects. `webSocketCtor` is
+   * for tests.
+   */
   constructor(
     hd: HDWallet,
     receiveIndex: number,
     network: NetworkName,
-    endpoint?: string,
+    endpoint: string,
+    webSocketCtor?: ElectrumClientOptions["webSocketCtor"],
   ) {
     this.hd = hd;
     this.network = network;
-    this.client = new LockableElectrumClient(endpoint ? { endpoint } : { network });
+    this.client = new LockableElectrumClient({ ...(endpoint ? { endpoint } : { network }), webSocketCtor });
+    if (!endpoint) this.client.noServer = NO_SERVER_MESSAGE;
     this.client.onReconnect = () => {
       this.chainChecked = false;
       this.resubscribe();

@@ -16,7 +16,6 @@ const app = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 vi.mock("../state/AppContext", () => ({
   useApp: () => app.current,
   friendly: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-  defaultEndpointFor: () => "wss://electrumx.radiantcore.org:443",
 }));
 vi.mock("../lib/explorer", () => ({ openExternal: vi.fn() }));
 
@@ -56,7 +55,7 @@ describe("Settings", () => {
     const updateSettings = vi.fn();
     setApp({ updateSettings });
     render(<SettingsView />);
-    fireEvent.change(screen.getByPlaceholderText("wss://electrumx.radiantcore.org:443"), {
+    fireEvent.change(screen.getByPlaceholderText("wss://rxdexplorer.com"), {
       target: { value: "ws://electrumx.example.org:50001" },
     });
     await act(async () => {
@@ -64,5 +63,16 @@ describe("Settings", () => {
     });
     expect(screen.getByText(/must start with wss:\/\//)).toBeTruthy();
     expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows the default server as the placeholder on mainnet and none on testnet", () => {
+    setApp();
+    render(<SettingsView />);
+    expect(screen.getByPlaceholderText("wss://rxdexplorer.com")).toBeTruthy();
+    expect(screen.getByText("default: wss://rxdexplorer.com")).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Testnet"));
+    expect(screen.getByPlaceholderText("wss://host:port")).toBeTruthy();
+    expect(screen.queryByText(/^default:/)).toBeNull();
   });
 });

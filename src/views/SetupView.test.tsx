@@ -14,12 +14,16 @@ vi.mock("@tauri-apps/api/window", () => ({
     },
   }),
 }));
+const app = vi.hoisted(() => ({ settings: { network: "mainnet", customEndpoint: "" } }));
 vi.mock("../state/AppContext", () => ({
-  useApp: () => ({ createWallet: vi.fn() }),
+  useApp: () => ({ createWallet: vi.fn(), settings: app.settings }),
   friendly: (e: unknown) => String(e),
 }));
+const detectCoinType = vi.hoisted(() => vi.fn());
+vi.mock("../lib/coinTypes", () => ({ detectCoinType }));
 
 import { SetupView } from "./SetupView";
+import { TEST_MNEMONIC } from "../test/fixtures";
 
 beforeEach(() => {
   window_.calls = [];
@@ -108,5 +112,21 @@ describe("restoring a wallet", () => {
     expect(screen.queryByPlaceholderText(/Enter your 12 words/)).toBeNull();
     await protectionTakesEffect();
     expect(screen.getByPlaceholderText(/Enter your 12 words/)).toBeTruthy();
+  });
+
+  it.each([
+    ["the default server", "", "wss://rxdexplorer.com"],
+    ["the server typed in Settings", "wss://my.node:50022", "wss://my.node:50022"],
+  ])("detects the coin type on %s", async (_label, customEndpoint, expected) => {
+    app.settings = { network: "mainnet", customEndpoint };
+    detectCoinType.mockReset().mockResolvedValue({ coinType: 512, found: true, scores: {} });
+    render(<SetupView />);
+    fireEvent.click(screen.getByText("Restore a wallet"));
+    await protectionTakesEffect();
+    fireEvent.change(screen.getByPlaceholderText(/Enter your 12 words/), { target: { value: TEST_MNEMONIC } });
+    await act(async () => {
+      fireEvent.click(screen.getByText("Continue"));
+    });
+    expect(detectCoinType).toHaveBeenCalledExactlyOnceWith(TEST_MNEMONIC, "mainnet", expected);
   });
 });

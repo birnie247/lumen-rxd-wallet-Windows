@@ -1,14 +1,15 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HDWallet } from "@radiant-core/sdk";
 import { WalletService } from "./walletService";
 import { GENESIS } from "./network";
+import { NO_SERVER_MESSAGE } from "./servers";
 import { TEST_MNEMONIC } from "../test/fixtures";
 
 afterEach(() => vi.restoreAllMocks());
 
 function wallet(network: "mainnet" | "testnet") {
   const hd = HDWallet.fromMnemonic(TEST_MNEMONIC, { network, coinType: 512 });
-  return new WalletService(hd, 0, network, network === "testnet" ? "wss://t.example" : undefined);
+  return new WalletService(hd, 0, network, network === "testnet" ? "wss://t.example" : "wss://m.example");
 }
 
 /** A server that says it serves `genesis` (or says nothing) and has no activity. */
@@ -66,5 +67,51 @@ describe("the server must be on the wallet's chain", () => {
     svc.client.onReconnect?.();
     await svc.scan();
     expect(asked()).toBe(2);
+  });
+});
+
+/** A socket constructor that records each address, and whose sockets never open. */
+function recordingSocket() {
+  const opened: string[] = [];
+  class Socket {
+    constructor(url: string) {
+      opened.push(url);
+    }
+    addEventListener(type: string, listener: (ev: unknown) => void) {
+      if (type === "error") queueMicrotask(() => listener({}));
+    }
+    close() {}
+  }
+  return { opened, ctor: Socket as never };
+}
+
+describe("the server the wallet connects to", () => {
+  // If the injected socket were ever ignored, the test must fail, not go online.
+  beforeEach(() => {
+    vi.stubGlobal(
+      "WebSocket",
+      class {
+        constructor() {
+          throw new Error("used the real WebSocket");
+        }
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("opens its socket to the endpoint it was given", async () => {
+    const hd = HDWallet.fromMnemonic(TEST_MNEMONIC, { network: "mainnet", coinType: 512 });
+    const { opened, ctor } = recordingSocket();
+    const svc = new WalletService(hd, 0, "mainnet", "wss://rxdexplorer.com", ctor);
+    await expect(svc.scan()).rejects.toThrow(/WebSocket error/);
+    expect(opened).toEqual(["wss://rxdexplorer.com"]);
+  });
+
+  it("never opens a socket when it was given no endpoint", async () => {
+    const hd = HDWallet.fromMnemonic(TEST_MNEMONIC, { network: "testnet", coinType: 512 });
+    const { opened, ctor } = recordingSocket();
+    const svc = new WalletService(hd, 0, "testnet", "", ctor);
+    await expect(svc.scan()).rejects.toThrow(NO_SERVER_MESSAGE);
+    expect(opened).toEqual([]);
   });
 });

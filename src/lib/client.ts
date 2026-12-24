@@ -9,6 +9,8 @@
  *   the last one and only the last-subscribed address triggered a refresh.
  * - A reconnect is reported. A new socket starts with no subscriptions, so the
  *   caller must subscribe again.
+ * - With no server for its network it refuses to connect, instead of using the
+ *   SDK's default, which is on mainnet.
  */
 import { ElectrumClient } from "@radiant-core/sdk";
 
@@ -27,9 +29,12 @@ export class LockableElectrumClient extends ElectrumClient {
   private lastSocket: unknown = undefined;
   /** Called once each time the client opens a socket after its first. */
   onReconnect: (() => void) | null = null;
+  /** Set when there is no server to use: why, thrown instead of connecting. */
+  noServer: string | null = null;
 
   override async connect(): Promise<void> {
     if (this.locked) throw new WalletLockedError();
+    if (this.noServer) throw new Error(this.noServer);
     await super.connect();
     if (this.locked) {
       this.close();
@@ -46,6 +51,7 @@ export class LockableElectrumClient extends ElectrumClient {
 
   override async request<T = unknown>(method: string, ...params: unknown[]): Promise<T> {
     if (this.locked) throw new WalletLockedError();
+    if (this.noServer) throw new Error(this.noServer);
     return super.request<T>(method, ...params);
   }
 

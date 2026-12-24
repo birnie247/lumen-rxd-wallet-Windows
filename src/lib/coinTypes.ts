@@ -10,6 +10,7 @@ import {
   type NetworkName,
 } from "@radiant-core/sdk";
 import { checkServerChain } from "./network";
+import { NO_SERVER_MESSAGE } from "./servers";
 
 /** Coin types we can restore, most-likely first (used for tie-breaking). */
 export const CANDIDATE_COIN_TYPES = [RADIANT_COIN_TYPE, 0] as const;
@@ -66,13 +67,14 @@ export async function detectCoinTypeWith(
   return { coinType: best, found: bestScore > 0, scores };
 }
 
-/** detectCoinTypeWith on the wallet's own server (the custom one when set). */
+/** detectCoinTypeWith on the wallet's own server, from resolveEndpoint() ("" when there is none). */
 export async function detectCoinType(
   mnemonic: string,
-  network: NetworkName = "mainnet",
-  endpoint?: string,
+  network: NetworkName,
+  endpoint: string,
 ): Promise<CoinTypeDetection> {
-  const client = new ElectrumClient({ ...(endpoint ? { endpoint } : { network }), reconnect: false });
+  if (!endpoint) throw new Error(NO_SERVER_MESSAGE);
+  const client = new ElectrumClient({ endpoint, reconnect: false });
   await client.connect();
   try {
     return await detectCoinTypeWith(client, mnemonic, network);

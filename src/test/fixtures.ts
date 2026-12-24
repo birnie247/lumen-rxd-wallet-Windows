@@ -18,7 +18,7 @@ export const OTHER_ADDRESS = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT";
 
 export function makeWallet(receiveIndex = 0): WalletService {
   const hd = HDWallet.fromMnemonic(TEST_MNEMONIC, { network: "mainnet", coinType: 512 });
-  return new WalletService(hd, receiveIndex, "mainnet");
+  return new WalletService(hd, receiveIndex, "mainnet", "wss://m.example");
 }
 
 let counter = 0;

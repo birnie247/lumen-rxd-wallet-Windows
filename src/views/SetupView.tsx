@@ -7,6 +7,7 @@ import { HDWallet, RADIANT_COIN_TYPE } from "@radiant-core/sdk";
 import { detectCoinType } from "../lib/coinTypes";
 import { pickCheckPositions, wordsMatch } from "../lib/backupCheck";
 import { useScreenCaptureBlock } from "../lib/screenCapture";
+import { resolveEndpoint } from "../lib/servers";
 import { useApp, friendly } from "../state/AppContext";
 import { CapturePending, CaptureWarning, SeedWords } from "../components/SeedWords";
 import {
@@ -386,11 +387,11 @@ function RestoreFlow({ onBack }: { onBack: () => void }) {
     }
     setDetecting(true);
     try {
-      // On the wallet's own server, the custom one when set.
+      // On the server the wallet will use.
       const res = await detectCoinType(
         normalized,
-        settings?.network ?? "mainnet",
-        settings?.customEndpoint || undefined,
+        settings.network,
+        resolveEndpoint(settings),
       );
       setDetected(res.coinType);
       setActivityFound(res.found);
