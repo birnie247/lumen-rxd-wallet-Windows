@@ -1,6 +1,48 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LockableElectrumClient } from "./client";
 import { NO_SERVER_MESSAGE } from "./servers";
+
+/** Every stand-in socket a test opened, in order. */
+let sockets: FakeSocket[];
+
+class FakeSocket {
+  readyState = 0;
+  close = vi.fn();
+  private listeners: Record<string, (() => void)[]> = {};
+
+  constructor(readonly url: string) {
+    sockets.push(this);
+  }
+  addEventListener(type: string, listener: () => void) {
+    (this.listeners[type] ??= []).push(listener);
+  }
+  send() {}
+  open() {
+    this.readyState = 1;
+    this.emit("open");
+  }
+  emit(type: string) {
+    for (const listener of this.listeners[type] ?? []) listener();
+  }
+}
+
+/** Let the SDK get as far as it can: it makes a socket a moment after connect(). */
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+beforeEach(() => {
+  sockets = [];
+  // If an injected socket were ever ignored, the test must fail, not go online.
+  vi.stubGlobal(
+    "WebSocket",
+    class {
+      constructor() {
+        throw new Error("used the real WebSocket");
+      }
+    },
+  );
+});
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("LockableElectrumClient", () => {
   it("reports a reconnect once per new socket, however many callers were waiting", async () => {
@@ -34,6 +76,58 @@ describe("LockableElectrumClient", () => {
     await expect(client.connect()).rejects.toThrow(NO_SERVER_MESSAGE);
     await expect(client.request("server.features")).rejects.toThrow(NO_SERVER_MESSAGE);
     expect(opened).toEqual([]);
+  });
+
+  it("closes every socket it ever opened when it locks, also one the SDK no longer holds", async () => {
+    const client = new LockableElectrumClient({
+      endpoint: "wss://x.example",
+      reconnect: false,
+      webSocketCtor: FakeSocket as never,
+    });
+    const first = client.connect();
+    await settle();
+    sockets[0].open();
+    await first;
+
+    sockets[0].readyState = 2; // the server is closing it; its close event is still to come
+    const second = client.connect();
+    await settle();
+    sockets[0].readyState = 3;
+    sockets[0].emit("close"); // the SDK now lets go of the second socket
+    sockets[1].open();
+    await second;
+    client.request("server.features").catch(() => {});
+    await settle();
+    expect(sockets).toHaveLength(3);
+
+    client.lock();
+    expect(sockets[1].close).toHaveBeenCalled();
+    expect(sockets[2].close).toHaveBeenCalled();
+    expect(sockets[0].close).not.toHaveBeenCalled(); // closed long ago, and forgotten
+  });
+
+  it("closes the socket of a connection that had only just begun when it locks", async () => {
+    const client = new LockableElectrumClient({
+      endpoint: "wss://x.example",
+      webSocketCtor: FakeSocket as never,
+    });
+    client.connect().catch(() => {});
+    client.lock(); // in the same turn: there is no socket yet
+    expect(sockets).toHaveLength(0);
+    await settle();
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].close).toHaveBeenCalled();
+  });
+
+  it("uses the WebSocket there is when it connects, not when it was made", async () => {
+    const client = new LockableElectrumClient({ endpoint: "wss://x.example" });
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const connecting = client.connect();
+    await settle();
+    sockets[0].open();
+    await connecting;
+    expect(sockets.map((s) => s.url)).toEqual(["wss://x.example"]);
+    client.lock();
   });
 
   it("passes a new-block notification on, and nothing else", () => {

@@ -752,6 +752,11 @@ export class WalletService {
     for (const { url } of crossCheckCandidates(this.network, this.endpoint)) {
       if (this.client.isLocked) return null;
       let client = this.secondClients.find((c) => c.endpoint === url);
+      if (client && !client.connected) {
+        // Never connected again: a client that lost its socket is replaced.
+        this.dropSecondClient(client);
+        client = undefined;
+      }
       if (!client) {
         client = new LockableElectrumClient({
           endpoint: url,
@@ -764,10 +769,15 @@ export class WalletService {
       }
       const tip = await this.askTip(client);
       if (tip !== null) return tip;
-      client.lock();
-      this.secondClients = this.secondClients.filter((c) => c !== client);
+      this.dropSecondClient(client);
     }
     return null;
+  }
+
+  /** Close a connection to another operator for good. */
+  private dropSecondClient(client: LockableElectrumClient): void {
+    client.lock();
+    this.secondClients = this.secondClients.filter((c) => c !== client);
   }
 
   /** The tip one other operator reports, or null. This one request is all it is ever sent. */

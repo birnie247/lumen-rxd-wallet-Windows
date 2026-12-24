@@ -72,6 +72,14 @@ class Peer {
     this.emit("error");
     this.emit("close");
   }
+  /** The server starts closing it: `closeArrives()` ends that. */
+  startClosing() {
+    this.readyState = 2;
+  }
+  closeArrives() {
+    this.readyState = 3;
+    this.emit("close");
+  }
 }
 
 /** Let everything that is due now happen, without moving the clock. */
@@ -320,6 +328,43 @@ describe("the second connection and the lock", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await svc.checkChain();
     expect(peers).toHaveLength(1);
+  });
+});
+
+describe("a kept connection that is not open", () => {
+  it("leaves no connection open after the lock when the server was closing the kept one", async () => {
+    const { svc } = makeService();
+    await checkAnswered(svc, { height: T });
+    peers[0].startClosing();
+    const check = svc.checkChain();
+    await settle();
+    peers[0].closeArrives();
+    peers[1].open();
+    await settle();
+    expect(peers).toHaveLength(2); // the new connection is the one that is used
+    expect(messages(peers[1])).toEqual([TIP_REQUEST]);
+    svc.dispose();
+    expect(peers.slice(1).filter((p) => !p.closed)).toEqual([]);
+    expect((await check).ok).toBe(false);
+  });
+
+  it("gives each of two checks that overlap its answer, and the lock closes what they opened", async () => {
+    const { svc } = makeService();
+    const first = svc.checkChain();
+    await settle();
+    const second = svc.checkChain(); // the first is still connecting
+    await settle();
+    expect(peers[0].closed).toBe(true);
+    const open = peers.filter((p) => !p.closed);
+    expect(open.map((p) => p.url).sort()).toEqual([RADIANTCORE, RADIANT4PEOPLE].sort());
+    for (const peer of open) peer.open();
+    await settle();
+    for (const peer of open) peer.answer({ height: T });
+    expect((await first).ok).toBe(true);
+    expect((await second).ok).toBe(true);
+    expect(peers[0].sent).toEqual([]);
+    svc.dispose();
+    expect(peers.filter((p) => !p.closed)).toEqual([]);
   });
 });
 
