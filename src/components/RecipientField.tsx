@@ -3,8 +3,9 @@
  * name or a radiant: link goes in, and only an address the field has settled
  * on comes out.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import type { NetworkName } from "@radiant-core/sdk";
+import { readQrFromImage } from "../lib/qrPicture";
 import { parseRecipient } from "../lib/recipient";
 import { resolveName, sameResolution, type NameResolution } from "../lib/waveNames";
 import { Button, CopyButton, ErrorNote, Field, inputCls } from "./ui";
@@ -21,6 +22,14 @@ export interface RecipientControl {
   text: string;
   /** Typing and pasting both come through here. A radiant: link is replaced by its address or name. */
   setText: (text: string) => void;
+  /**
+   * Takes text that was read from a picture. A recipient this wallet can pay fills the
+   * field, as typing it would, and null is returned. Anything else leaves the field as
+   * it was and returns the reader's reason.
+   */
+  offer: (text: string) => string | null;
+  /** How many times the field has changed: tells a slow read that newer input has taken over. */
+  edits: () => number;
   state: RecipientState;
   /** The address a payment may be built to now, else null. */
   address: string | null;
@@ -152,6 +161,14 @@ export function useRecipient(options: {
   return {
     text,
     setText,
+    offer(value) {
+      const read = parseRecipient(value, network);
+      if (read.kind === "invalid") return read.reason;
+      // Through `this`: a screen may pass the control on with its own setText.
+      this.setText(value);
+      return null;
+    },
+    edits: () => editsRef.current,
     state,
     address,
     payingName: address && state.kind === "name" ? state.name : null,
@@ -170,7 +187,16 @@ export function formatDate(seconds: number): string {
   return new Date(seconds * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 }
 
-/** The recipient input, and under it what the text turned out to be. */
+/** The picture on the clipboard, if it holds one. */
+function pastedPicture(clipboard: DataTransfer): File | null {
+  const files = [
+    ...Array.from(clipboard.files),
+    ...Array.from(clipboard.items, (item) => (item.kind === "file" ? item.getAsFile() : null)),
+  ];
+  return files.find((file) => file?.type.startsWith("image/")) ?? null;
+}
+
+/** The recipient input with its picture button, and under it what the text turned out to be. */
 export function RecipientField({
   control,
   label = "Recipient",
@@ -178,29 +204,116 @@ export function RecipientField({
 }: {
   control: RecipientControl;
   label?: string;
-  /** Pass the same to useRecipient, which then starts no lookup either. */
+  /**
+   * While true nothing goes into the field: no typing, no picture from the
+   * button, a file chooser or the clipboard, and no answer of a picture that
+   * was still being read. Pass the same to useRecipient, which then starts no
+   * lookup either.
+   */
   disabled?: boolean;
 }) {
   const { state } = control;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [reading, setReading] = useState(false);
+  const [pictureError, setPictureError] = useState<string | null>(null);
+  // A read outlives the render it started in: its text goes to the control of the latest one.
+  const latest = useRef(control);
+  latest.current = control;
+  // Whether the field is disabled when that read ends.
+  const disabledNow = useRef(disabled);
+  disabledNow.current = disabled;
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  /** Read a picture into the field. `otherText` is what the clipboard held beside it. */
+  async function readPicture(picture: File, otherText = "") {
+    if (reading || disabled) return;
+    setReading(true);
+    setPictureError(null);
+    const edits = control.edits();
+    const read = await readQrFromImage(picture);
+    // The field has left the screen: what it held is being reviewed, or is gone.
+    if (!mounted.current) return;
+    setReading(false);
+    // The field was edited while the picture was read: the newer input wins.
+    if (latest.current.edits() !== edits) return;
+    // The field is disabled by now: it holds still, and takes no answer.
+    if (disabledNow.current) return;
+    const reason = read.ok ? latest.current.offer(read.text) : read.reason;
+    if (reason !== null) {
+      if (otherText) latest.current.setText(otherText);
+      else setPictureError(reason);
+    }
+  }
+
+  function onPaste(e: ClipboardEvent<HTMLInputElement>) {
+    // Left to the browser: it pastes the text, if there is any, and nothing into a disabled field.
+    if (reading || disabled) return;
+    const picture = pastedPicture(e.clipboardData);
+    if (!picture) return;
+    e.preventDefault();
+    // One line, as the input itself makes of pasted text.
+    const otherText = e.clipboardData.getData("text/plain").trim().replace(/\r\n|\r|\n/g, " ");
+    void readPicture(picture, otherText);
+  }
+
   return (
     <div>
-      <Field label={label}>
-        <input
-          className={inputCls}
-          placeholder="Address or name.rxd"
-          value={control.text}
-          onChange={(e) => control.setText(e.target.value)}
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
+          <Field label={label}>
+            <input
+              className={inputCls}
+              placeholder="Address or name.rxd"
+              value={control.text}
+              onChange={(e) => {
+                setPictureError(null);
+                control.setText(e.target.value);
+              }}
+              onPaste={onPaste}
+              disabled={disabled}
+              autoCapitalize="none"
+              autoCorrect="off"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </Field>
+        </div>
+        <Button
+          variant="subtle"
+          className="shrink-0 px-3"
+          onClick={() => fileInput.current?.click()}
+          busy={reading}
           disabled={disabled}
-          autoCapitalize="none"
-          autoCorrect="off"
-          autoComplete="off"
-          spellCheck={false}
+        >
+          {reading ? "Reading…" : "QR picture"}
+        </Button>
+        <input
+          ref={fileInput}
+          type="file"
+          hidden
+          accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+          onChange={(e) => {
+            const picture = e.target.files?.[0];
+            e.target.value = ""; // or choosing the same file again would be no change
+            if (picture) void readPicture(picture);
+          }}
         />
-      </Field>
+      </div>
       {/* Outside the label, or a click on the address would focus the input. */}
       {state.kind === "invalid" && (
         <div className="mt-2">
           <ErrorNote text={state.reason} />
+        </div>
+      )}
+      {pictureError && (
+        <div className="mt-2">
+          <ErrorNote text={pictureError} />
         </div>
       )}
       {state.kind === "name" && (

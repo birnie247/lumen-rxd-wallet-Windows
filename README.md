@@ -37,6 +37,7 @@ uploads your seed, and the webview is locked down with a strict CSP.
 **Sending & receiving**
 - QR code + copy for any receive address
 - Send RXD to an address, a `.rxd` name or a `radiant:` link. A name is looked up at two servers. When they disagree the name is not used; when only one answers, the wallet says so and asks before it uses that answer.
+- Read a payment QR code from a picture: choose an image file, or paste a screenshot into the recipient field.
 - Shows the `.rxd` names your wallet holds, as a way to be paid.
 - Every RXD or token payment is reviewed, then confirmed with the wallet password
 - Ref-safe UTXO selection — token-bearing UTXOs are never spent as funding,
@@ -255,7 +256,9 @@ Properties:
 
 **The default server is the maintainer's own.** `rxdexplorer.com` is run by the author of this wallet. A wallet on the default server shows that server its addresses and its IP address, as any ElectrumX server sees them. If you would rather use another operator, enter its server in Settings, under Network & server.
 
-A `.rxd` name you type or paste is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your computer's IP address. Nothing else about your wallet is sent with the lookup. Turning off name lookups in Settings stops this.
+A `.rxd` name you type, paste or read from a QR code is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your computer's IP address. Nothing else about your wallet is sent with the lookup. Turning off name lookups in Settings stops this.
+
+**QR codes from pictures.** A QR code is read from a picture on this computer. PNG, JPEG, WebP, GIF and BMP pictures are read, up to 40 MB and 50 million pixels. The picture is not uploaded and not stored. A screenshot or a saved picture of a code reads reliably; a photograph of a screen or of paper may not. What the code says is checked exactly like text you type, and you see the full address before you pay.
 
 **The names your wallet holds.** With "Show my names" on, the wallet asks `rxdexplorer.com`, after unlocking and again from time to time while you use it, which names your used addresses and your current receive address hold, so that server sees those addresses together. Each name found is then checked with `rxdexplorer.com` and `radiantcore.org`, so both see which names your wallet holds. It is on from the start only when the wallet already uses the `rxdexplorer.com` server; on any other server it is off until you turn it on. Nothing about names is saved on this computer.
 
