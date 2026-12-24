@@ -124,7 +124,8 @@ export function ChainNotice({ onChangeServer }: { onChangeServer: () => void }) 
 /** The dialog behind "Details" and "See details". */
 export function ChainDetails({ onClose }: { onClose: () => void }) {
   const { chain, proofs, line, scan, scanning, settings, refresh } = useApp();
-  const sentence = chainSentence({ chain, proofs, history: scan?.history ?? [] });
+  // A chain that passed before any scan has worked: the sentence would speak of a history nobody has seen.
+  const sentence = !scan && chain?.ok ? null : chainSentence({ chain, proofs, history: scan?.history ?? [] });
 
   const rows = [
     ["Network", "Radiant mainnet"],

@@ -284,6 +284,22 @@ describe("The dialog", () => {
     });
   });
 
+  it("has no sentence about payments while no scan has worked, though the chain passed", () => {
+    setApp({ scan: null, proofs: { checked: 0, proven: 0 } });
+    render(<ChainDetails onClose={vi.fn()} />);
+    expect(screen.getByRole("heading").textContent).toBe("Chain verified to block 512,340");
+    // The history is unknown: "nothing confirmed to prove yet" would be a claim about it.
+    expect(screen.queryByText(/to prove|proven yet|not proven\.$/)).toBeNull();
+    expect(screen.getByText(TOKENS_NOTE).previousElementSibling).toBeNull();
+    expect(rows()["Chain tip"]).toBe("512,340");
+  });
+
+  it("still says why the chain failed while no scan has worked", () => {
+    setFailed({ scan: null });
+    render(<ChainDetails onClose={vi.fn()} />);
+    expect(screen.getByText(FAILED_SENTENCE)).toBeTruthy();
+  });
+
   it("claims no chain tip for a check that failed, refreshes, and closes", () => {
     setFailed();
     const onClose = vi.fn();
