@@ -243,9 +243,10 @@ Properties:
 - Every server is asked which chain it serves (its genesis block) before it
   is used, so a testnet server can never show coins as RXD, nor a mainnet
   server show real RXD in testnet mode.
-- Every transaction body read from a server must hash to its txid before its
-  amounts, sender or tokens are used. There is no SPV, so a server can still
-  list a transaction that does not exist; balances are the server's word.
+- Every transaction body read from a server must hash to its txid before its amounts, sender or tokens are used.
+- **Proven:** the chain of block headers from a block pinned in the build to the tip, with each header's proof of work, and the place in its block of each of the newest 8 confirmed payments.
+- **Compared:** the chain's tip, with a second operator.
+- **Still the server's word:** the balance. A server can leave a payment out. Tokens are not proven.
 - While a recovery phrase is shown or typed, the window is hidden from screen
   capture (Windows: `WDA_EXCLUDEFROMCAPTURE`; macOS: `NSWindowSharingNone`,
   which recent macOS screen-capture tools can ignore), and the phrase cannot be
@@ -255,6 +256,16 @@ Properties:
 **When a payment arrives.** While the wallet is open and unlocked, the balance pulses once when RXD or a token comes in. In Settings you can also turn on a notification: when the wallet's window is not in front, the taskbar button flashes (on a Mac the Dock icon bounces) and your computer shows "New activity in your wallet", with no amount, address or name. Nothing is sent anywhere for this. On Windows the notification needs the installed version; the portable file alone cannot show it. A missing notification does not mean no payment: open the wallet to be sure. A locked or closed wallet does not watch for payments.
 
 **The default server is the maintainer's own.** `rxdexplorer.com` is run by the author of this wallet. A wallet on the default server shows that server its addresses and its IP address, as any ElectrumX server sees them. If you would rather use another operator, enter its server in Settings, under Network & server.
+
+**A second operator is asked for the chain tip.** While the wallet is unlocked it keeps a second connection, to another operator, and asks it for the chain tip at each check: radiant4people.com first, and radiantcore.org when that does not answer. That operator sees the computer's IP address and that a Radiant wallet asked for the chain tip. It is sent nothing about the wallet.
+
+Known limits of the chain proof:
+
+- The difficulty rule is not checked. A forged chain would still need at least half the real work over the forged stretch, which nobody can do at Radiant's difficulty. The other side of that bound: if real hash rate collapsed, honest headers would fall outside it and the wallet would show "Not verified" until a new checkpoint ships.
+- Payments in blocks older than the pinned block cannot be proven and are not marked.
+- Only the newest 8 confirmed payments are proven on each check.
+- With no second operator reachable, nothing is shown as verified.
+- Tokens are not proven.
 
 ### Password policy (NIST SP 800-63B §5.1.1)
 
@@ -354,6 +365,13 @@ sudo codesign --force --deep -s - "/Applications/Lumen RXD Wallet.app"
 You only need to do this **once per download**. The permanent fix is to sign
 with a **Developer ID** certificate and **notarize** in CI — see
 [Limitations](#limitations).
+
+## Before a release
+
+- `npm run checkpoint`: move the pinned block near the tip. It reads the block 200 below the tip from two operators, which must give the same header. Paste what it prints into `CHECKPOINT` in `src/lib/spv.ts` and into `src/test/pinned.json`, then run `npm test`. The Build workflow refuses a release tag whose pinned block is more than 90 days old.
+- `npm run check:chain` (Node 22.18 or newer): against the real servers, read only, it checks the header chain from the pinned block to the tip, another operator's tip, and the proof of one real transaction.
+- In the built app, with a test wallet on the public test phrase: Overview says "Chain verified to block" and a number. Nothing is sent.
+- In the release notes: say what is proven, what is compared and what is still the server's word, name the second connection, and list the known limits above. If no real payment was proven in the app, say that the marks on rows were checked against stand-in servers only.
 
 ## Limitations
 

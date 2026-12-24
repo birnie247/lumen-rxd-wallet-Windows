@@ -12,7 +12,9 @@
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
     "icons": "node scripts/make-icons.mjs",
-    "test": "vitest run"
+    "test": "vitest run",
+    "checkpoint": "node scripts/checkpoint.mjs",
+    "check:chain": "node scripts/check-chain.mjs"
   },
   "dependencies": {
     "@radiant-core/radiantjs": "2.0.6",

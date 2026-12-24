@@ -1,0 +1,75 @@
+import { expect, it } from "vitest";
+import packageJson from "../../package.json";
+import readmeFile from "../../README.md?raw";
+import workflowFile from "../../.github/workflows/build.yml?raw";
+import { CHECKPOINT } from "./spv";
+import spvSource from "./spv.ts?raw";
+// @ts-expect-error a plain script has no types
+import { MAX_AGE_DAYS, pinnedTime, refusal } from "../../scripts/checkpoint-age.mjs";
+
+// The files may be checked out with either kind of line ending.
+const readme = readmeFile.replaceAll("\r\n", "\n");
+const workflow = workflowFile.replaceAll("\r\n", "\n");
+
+/** One job of the workflow: the lines under `  name:` up to the next job. */
+const job = (name: string) => workflow.split(/^(?=  [\w-]+:$)/m).find((part) => part.startsWith(`  ${name}:\n`)) ?? "";
+
+/** The time `days` days after the pinned block's, in milliseconds. */
+const daysOn = (days: number) => (CHECKPOINT.time + days * 86_400) * 1000;
+
+it("reads the pinned block's time out of spv.ts", () => {
+  expect(pinnedTime(spvSource)).toBe(CHECKPOINT.time);
+});
+
+it("lets a release through while the pinned block is 90 days old or less, and stops it a day later", () => {
+  expect(MAX_AGE_DAYS).toBe(90);
+  expect(refusal(spvSource, daysOn(0))).toBeNull();
+  expect(refusal(spvSource, daysOn(90))).toBeNull();
+  expect(refusal(spvSource, daysOn(90) + 1000)).not.toBeNull();
+  expect(refusal(spvSource, daysOn(91))).toContain("91 days");
+});
+
+it("stops a release when the pinned block cannot be read", () => {
+  expect(pinnedTime("export const X = 1;")).toBeNull();
+  expect(refusal("export const X = 1;", Date.now())).not.toBeNull();
+});
+
+it("checks the pinned block's age before anything is built, on a release tag only", () => {
+  expect(job("checkpoint")).toContain("runs-on: ubuntu-latest\n");
+  expect(job("checkpoint")).toMatch(
+    /if: startsWith\(github\.ref, 'refs\/tags\/v'\)\n +run: node scripts\/checkpoint-age\.mjs\n/,
+  );
+  expect(job("windows")).toContain("    needs: checkpoint\n");
+  expect(job("macos")).toContain("    needs: checkpoint\n");
+  expect(workflow.match(/needs: checkpoint/g)).toHaveLength(2);
+  // Every job checks the code out the same way.
+  const checkout = job("windows").match(/ +- uses: actions\/checkout@.*\n +with:\n +persist-credentials: false\n/)?.[0];
+  expect(checkout).toBeDefined();
+  expect(job("checkpoint")).toContain(checkout);
+});
+
+it("has the two commands, and a list for a release that starts with the checkpoint", () => {
+  expect(packageJson.scripts.checkpoint).toBe("node scripts/checkpoint.mjs");
+  expect(packageJson.scripts["check:chain"]).toBe("node scripts/check-chain.mjs");
+  const list = readme.split("\n## Before a release\n")[1] ?? "";
+  expect(list.trimStart().startsWith("- `npm run checkpoint`")).toBe(true);
+});
+
+it("tells users what is proven, what is compared and what is still the server's word", () => {
+  for (const text of [
+    "\n- Every transaction body read from a server must hash to its txid before its amounts, sender or tokens are used.\n",
+    "\n- **Proven:** the chain of block headers from a block pinned in the build to the tip, with each header's proof of work, and the place in its block of each of the newest 8 confirmed payments.\n",
+    "\n- **Compared:** the chain's tip, with a second operator.\n",
+    "\n- **Still the server's word:** the balance. A server can leave a payment out. Tokens are not proven.\n",
+    "\n**A second operator is asked for the chain tip.** While the wallet is unlocked it keeps a second connection, to another operator, and asks it for the chain tip at each check: radiant4people.com first, and radiantcore.org when that does not answer. That operator sees the computer's IP address and that a Radiant wallet asked for the chain tip. It is sent nothing about the wallet.\n",
+    "\nKnown limits of the chain proof:\n",
+    "\n- The difficulty rule is not checked. A forged chain would still need at least half the real work over the forged stretch, which nobody can do at Radiant's difficulty. The other side of that bound: if real hash rate collapsed, honest headers would fall outside it and the wallet would show \"Not verified\" until a new checkpoint ships.\n",
+    "\n- Payments in blocks older than the pinned block cannot be proven and are not marked.\n",
+    "\n- Only the newest 8 confirmed payments are proven on each check.\n",
+    "\n- With no second operator reachable, nothing is shown as verified.\n",
+    "\n- Tokens are not proven.\n",
+  ]) {
+    expect(readme).toContain(text);
+  }
+  expect(readme).not.toContain("There is no SPV");
+});

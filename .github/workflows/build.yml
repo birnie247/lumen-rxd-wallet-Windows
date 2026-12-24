@@ -23,7 +23,21 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Every chain check starts at the block pinned in src/lib/spv.ts, so a release
+  # with an old one stops here, before anything is built.
+  checkpoint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check the pinned block's age
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/checkpoint-age.mjs
+
   windows:
+    needs: checkpoint
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -73,6 +87,7 @@ jobs:
             win/
 
   macos:
+    needs: checkpoint
     # GitHub's Apple Silicon runners often never come online and the job is
     # cancelled after 15 minutes (actions/runner-images#15291). So this builds
     # on an Intel runner and cross-compiles the same Apple Silicon app.
