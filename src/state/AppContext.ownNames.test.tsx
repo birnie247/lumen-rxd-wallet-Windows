@@ -391,6 +391,20 @@ describe("the names this wallet holds", () => {
     expect(find.mock.calls[1][0]).toEqual(["1receive1", "1receive0", "1receive3", "1change0"]);
   });
 
+  it("does not send a list again when scans the server causes go back to it", async () => {
+    await unlocked();
+    const listA = wallet.addresses;
+    const listB = [...listA, address("1receive3", 0, 3, true)];
+    for (const list of [listB, listA, listB, listA]) {
+      wallet.addresses = list;
+      await serverScan();
+    }
+    expect(find.mock.calls.map(([asked]) => asked)).toEqual([
+      ["1receive1", "1receive0", "1change0"],
+      ["1receive1", "1receive0", "1receive3", "1change0"],
+    ]);
+  });
+
   it("runs one check at a time, and another right after when one is due", async () => {
     const answer = heldCheck();
     const api = await unlocked();

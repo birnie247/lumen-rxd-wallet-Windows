@@ -161,11 +161,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const scanRef = useRef<ScanResult | null>(null);
   /** The names last confirmed, and when. In memory only: never saved. */
   const [foundNames, setFoundNames] = useState<{ names: OwnName[]; at: number } | null>(null);
-  /** The names check: the one running, and how the last one ended. */
+  /** The names check: the one running, how the last one ended, and every address list sent since the wallet was opened. */
   const namesCheckRef = useRef<{
     running?: AbortController;
     last?: { asked: string; at: number; ok: boolean };
-  }>({});
+    sent: Set<string>;
+  }>({ sent: new Set() });
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -213,7 +214,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * wallet's used addresses to a server, so time alone makes a check due only
    * when the user did something: opened a page, pressed Refresh or switched
    * the feature on. Without the user (a scan was applied, which the server can
-   * cause, or a check ended) only addresses not yet asked about are a reason.
+   * cause, or a check ended) the only reason is a list of addresses that was
+   * not sent before, at any time since the wallet was opened.
    * Never call it from a timer.
    */
   const startNamesCheck = useCallback((byUser: boolean) => {
@@ -228,10 +230,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (settingsRef.current.showMyNames === null && !isDefaultOperator(svc.network, svc.client.endpoint)) return;
     const addresses = addressesToAsk(known.walletAddresses, svc.currentAddress.address);
     const asked = addresses.join(",");
-    if (!byUser && check.last?.asked === asked) return;
+    if (!byUser && check.sent.has(asked)) return;
     if (!checkIsDue(check.last, asked, Date.now())) return;
     const running = new AbortController();
     check.running = running;
+    check.sent.add(asked);
     // The scan may not list a receive address made since; it is the wallet's too.
     const own = new Set([svc.currentAddress.address, ...known.walletAddresses.map((a) => a.address)]);
     findOwnNames(addresses, own, { signal: running.signal }).then(
@@ -300,7 +303,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     mnemonicRef.current = null;
     probeDoneRef.current = false;
     stopNamesCheck();
-    namesCheckRef.current = {};
+    namesCheckRef.current = { sent: new Set() };
     setFoundNames(null); // clears its timer too
     scanRef.current = null;
     setScan(null);
