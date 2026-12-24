@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import encodeQR from "qr";
 import {
   decodePixels,
+  HEADER_BYTES,
   MAX_FILE_BYTES,
   pictureKind,
+  pixelSize,
   readQrFromImage,
   type PictureTools,
   type Pixels,
@@ -136,8 +138,155 @@ describe("pictureKind", () => {
   });
 });
 
+/** The lowest `count` bytes of `value`, least significant first. */
+const little = (value: number, count: number) =>
+  Array.from({ length: count }, (_, i) => Math.floor(value / 256 ** i) & 0xff);
+const big = (value: number, count: number) => little(value, count).reverse();
+
+// Each header stops at the last byte its size is read from.
+const pngHeader = (width: number, height: number) =>
+  Uint8Array.of(...PNG, ...big(13, 4), ...ascii("IHDR"), ...big(width, 4), ...big(height, 4));
+const gifHeader = (width: number, height: number) =>
+  Uint8Array.of(...ascii("GIF89a"), ...little(width, 2), ...little(height, 2));
+const bmpHeader = (width: number, height: number) =>
+  Uint8Array.of(...ascii("BM"), ...Array(12).fill(0), ...little(40, 4), ...little(width, 4), ...little(height, 4));
+const shortBmpHeader = (width: number, height: number) =>
+  Uint8Array.of(...ascii("BM"), ...Array(12).fill(0), ...little(12, 4), ...little(width, 2), ...little(height, 2));
+const webp = (form: string, ...data: number[]) =>
+  Uint8Array.of(...ascii("RIFF"), 0, 0, 0, 0, ...ascii("WEBP"), ...ascii(form), 0, 0, 0, 0, ...data);
+const webpExtended = (width: number, height: number) =>
+  webp("VP8X", 0, 0, 0, 0, ...little(width - 1, 3), ...little(height - 1, 3));
+const webpLossy = (width: number, height: number) =>
+  webp("VP8 ", 0, 0, 0, 0x9d, 0x01, 0x2a, ...little(width, 2), ...little(height, 2));
+const webpLossless = (width: number, height: number) =>
+  webp("VP8L", 0x2f, ...little(width - 1 + (height - 1) * 2 ** 14, 4));
+
+/** A JPEG segment: its marker, its length, its data. */
+const segment = (marker: number, data: ArrayLike<number>) =>
+  Uint8Array.of(0xff, marker, ...big(data.length + 2, 2), ...Array.from(data));
+const frame = (marker: number, width: number, height: number) =>
+  segment(marker, [8, ...big(height, 2), ...big(width, 2)]);
+const jpeg = (...parts: ArrayLike<number>[]) =>
+  Uint8Array.from([0xff, 0xd8, ...parts.flatMap((part) => Array.from(part))]);
+
+describe("pixelSize", () => {
+  const screen = { width: 3840, height: 2160 };
+
+  it("reads a PNG's size", () => {
+    expect(pixelSize(pngHeader(3840, 2160), "png")).toEqual(screen);
+  });
+
+  it("reads a GIF's size", () => {
+    expect(pixelSize(gifHeader(3840, 2160), "gif")).toEqual(screen);
+  });
+
+  it("reads a BMP's size, also with the rows stored top down", () => {
+    expect(pixelSize(bmpHeader(3840, 2160), "bmp")).toEqual(screen);
+    expect(pixelSize(bmpHeader(3840, -2160), "bmp")).toEqual(screen);
+  });
+
+  it("reads a BMP's size from the old short header", () => {
+    expect(pixelSize(shortBmpHeader(3840, 2160), "bmp")).toEqual(screen);
+  });
+
+  it("reads a WebP's size in its three forms", () => {
+    expect(pixelSize(webpExtended(3840, 2160), "webp")).toEqual(screen);
+    expect(pixelSize(webpLossy(3840, 2160), "webp")).toEqual(screen);
+    expect(pixelSize(webpLossless(3840, 2160), "webp")).toEqual(screen);
+    // The largest each can say: no bit is lost or taken from the other number.
+    expect(pixelSize(webpExtended(2 ** 24, 1), "webp")).toEqual({ width: 2 ** 24, height: 1 });
+    expect(pixelSize(webpLossless(1, 16384), "webp")).toEqual({ width: 1, height: 16384 });
+  });
+
+  it("leaves the scaling bits out of a lossy WebP's size", () => {
+    expect(pixelSize(webpLossy(3840 + 0x4000, 2160 + 0x8000), "webp")).toEqual(screen);
+  });
+
+  it("reads a JPEG's size past its metadata", () => {
+    // The metadata holds a frame header of its own (a thumbnail has one), which is not the picture's.
+    const metadata = new Uint8Array(60_000);
+    metadata.set(frame(0xc0, 160, 90), 100);
+    const bytes = jpeg(segment(0xe1, metadata), segment(0xc4, [0, 0]), frame(0xc0, 3840, 2160));
+    expect(pixelSize(bytes, "jpeg")).toEqual(screen);
+  });
+
+  it("reads a JPEG's size past filler bytes and markers without a length", () => {
+    const bytes = jpeg([0xff, 0x01], [0xff, 0xff], frame(0xc0, 3840, 2160));
+    expect(pixelSize(bytes, "jpeg")).toEqual(screen);
+  });
+
+  it("reads a progressive JPEG's size", () => {
+    expect(pixelSize(jpeg(frame(0xc2, 3840, 2160)), "jpeg")).toEqual(screen);
+  });
+
+  it("finds no size in a JPEG whose data begins before any frame header", () => {
+    const bytes = jpeg(segment(0xda, [0, 0]), frame(0xc0, 3840, 2160));
+    expect(pixelSize(bytes, "jpeg")).toBeNull();
+  });
+
+  it("finds no size when a JPEG segment's length does not fit", () => {
+    const after = frame(0xc0, 3840, 2160);
+    expect(pixelSize(jpeg([0xff, 0xe0, 0, 1], after), "jpeg")).toBeNull();
+    expect(pixelSize(jpeg([0xff, 0xe0, 0, 0], after), "jpeg")).toBeNull();
+    expect(pixelSize(jpeg([0xff, 0xe0, 0xff, 0xff], after), "jpeg")).toBeNull();
+  });
+
+  it("finds no size in a JPEG with something else where a segment should start", () => {
+    expect(pixelSize(jpeg([0x00], frame(0xc0, 3840, 2160)), "jpeg")).toBeNull();
+  });
+
+  it("finds no size in bytes that stop short", () => {
+    const whole = [
+      pngHeader(3840, 2160),
+      gifHeader(3840, 2160),
+      bmpHeader(3840, 2160),
+      shortBmpHeader(3840, 2160),
+      webpExtended(3840, 2160),
+      webpLossy(3840, 2160),
+      webpLossless(3840, 2160),
+      jpeg(segment(0xe0, [1, 2, 3]), frame(0xc0, 3840, 2160)),
+    ];
+    for (const bytes of whole) {
+      const kind = pictureKind(bytes)!;
+      expect(pixelSize(bytes, kind)).toEqual(screen);
+      for (let length = 0; length < bytes.length; length++) {
+        // A view on the whole header: what lies past its end must not be read either.
+        expect(pixelSize(bytes.subarray(0, length), kind)).toBeNull();
+      }
+    }
+  });
+
+  it("finds no size when the header is not the one its kind has", () => {
+    const noIhdr = pngHeader(3840, 2160);
+    noIhdr[12] = 0;
+    const oddBmp = bmpHeader(3840, 2160);
+    oddBmp[14] = 13;
+    const noStartCode = webpLossy(3840, 2160);
+    noStartCode[23] = 0;
+    const noSignature = webpLossless(3840, 2160);
+    noSignature[20] = 0;
+    expect(pixelSize(noIhdr, "png")).toBeNull();
+    expect(pixelSize(oddBmp, "bmp")).toBeNull();
+    expect(pixelSize(noStartCode, "webp")).toBeNull();
+    expect(pixelSize(noSignature, "webp")).toBeNull();
+    expect(pixelSize(webp("ALPH", ...Array(20).fill(1)), "webp")).toBeNull();
+  });
+
+  it("finds no size when the width or the height is zero", () => {
+    for (const [width, height] of [[0, 100], [100, 0]]) {
+      expect(pixelSize(pngHeader(width, height), "png")).toBeNull();
+      expect(pixelSize(gifHeader(width, height), "gif")).toBeNull();
+      expect(pixelSize(bmpHeader(width, height), "bmp")).toBeNull();
+      expect(pixelSize(shortBmpHeader(width, height), "bmp")).toBeNull();
+      expect(pixelSize(webpLossy(width, height), "webp")).toBeNull();
+      expect(pixelSize(jpeg(frame(0xc0, width, height)), "jpeg")).toBeNull();
+    }
+    expect(pixelSize(bmpHeader(-100, 100), "bmp")).toBeNull();
+  });
+});
+
 describe("readQrFromImage", () => {
-  const png = new Blob([PNG]);
+  const png = (width: number, height: number) => new Blob([pngHeader(width, height)]);
 
   /** Stand-in tools for a picture of this size, which shows `at(side)` when asked for `side`. */
   function toolsFor(width: number, height: number, at: (side: number) => Pixels) {
@@ -154,7 +303,7 @@ describe("readQrFromImage", () => {
 
   it("refuses a file over 40 MB without opening it", async () => {
     const tools = toolsFor(100, 100, () => code);
-    const slice = vi.fn(() => png);
+    const slice = vi.fn(() => png(100, 100));
     const huge = { size: MAX_FILE_BYTES + 1, slice } as unknown as Blob;
     expect(await readQrFromImage(huge, tools)).toEqual({
       ok: false,
@@ -166,7 +315,7 @@ describe("readQrFromImage", () => {
   });
 
   it("reads a file of exactly 40 MB", async () => {
-    const full = { size: MAX_FILE_BYTES, slice: () => png } as unknown as Blob;
+    const full = { size: MAX_FILE_BYTES, slice: () => png(100, 100) } as unknown as Blob;
     expect(await readQrFromImage(full, toolsFor(100, 100, () => code))).toEqual({
       ok: true,
       text: OTHER_ADDRESS,
@@ -186,7 +335,7 @@ describe("readQrFromImage", () => {
 
   it("refuses a picture of more than 50 million pixels before it is decoded", async () => {
     const tools = toolsFor(20_000, 20_000, () => code);
-    expect(await readQrFromImage(png, tools)).toEqual({
+    expect(await readQrFromImage(png(20_000, 20_000), tools)).toEqual({
       ok: false,
       reason: "That picture is too large.",
     });
@@ -195,13 +344,13 @@ describe("readQrFromImage", () => {
 
   it("reads a picture of exactly 50 million pixels", async () => {
     const tools = toolsFor(10_000, 5_000, () => code);
-    expect(await readQrFromImage(png, tools)).toEqual({ ok: true, text: OTHER_ADDRESS });
+    expect(await readQrFromImage(png(10_000, 5_000), tools)).toEqual({ ok: true, text: OTHER_ADDRESS });
   });
 
   it("says so when the picture cannot be opened", async () => {
     const tools = toolsFor(100, 100, () => code);
     tools.size.mockRejectedValue(new Error("cut short"));
-    expect(await readQrFromImage(png, tools)).toEqual({
+    expect(await readQrFromImage(png(100, 100), tools)).toEqual({
       ok: false,
       reason: "That picture could not be opened.",
     });
@@ -211,7 +360,7 @@ describe("readQrFromImage", () => {
   it("says so when the picture cannot be decoded", async () => {
     const tools = toolsFor(100, 100, () => code);
     tools.pixels.mockRejectedValue(new Error("damaged"));
-    expect(await readQrFromImage(png, tools)).toEqual({
+    expect(await readQrFromImage(png(100, 100), tools)).toEqual({
       ok: false,
       reason: "That picture could not be opened.",
     });
@@ -219,34 +368,77 @@ describe("readQrFromImage", () => {
 
   it("reads the code", async () => {
     const tools = toolsFor(code.width, code.height, () => code);
-    expect(await readQrFromImage(png, tools)).toEqual({ ok: true, text: OTHER_ADDRESS });
+    expect(await readQrFromImage(png(code.width, code.height), tools)).toEqual({ ok: true, text: OTHER_ADDRESS });
     expect(sidesAsked(tools)).toEqual([code.width]);
   });
 
   it("tries smaller sizes when the full size shows nothing", async () => {
     const tools = toolsFor(6000, 4000, (side) => (side === 1600 ? code : nothing));
-    expect(await readQrFromImage(png, tools)).toEqual({ ok: true, text: OTHER_ADDRESS });
+    expect(await readQrFromImage(png(6000, 4000), tools)).toEqual({ ok: true, text: OTHER_ADDRESS });
     expect(sidesAsked(tools)).toEqual([4096, 1600]);
   });
 
   it("starts at the picture's own size, where a small code in a screenshot is sharpest", async () => {
     const tools = toolsFor(2160, 3840, () => nothing);
-    await readQrFromImage(png, tools);
+    await readQrFromImage(png(2160, 3840), tools);
     expect(sidesAsked(tools)).toEqual([3840, 1600, 800]);
   });
 
   it("never asks for a size larger than the picture", async () => {
     const medium = toolsFor(1000, 700, () => nothing);
-    await readQrFromImage(png, medium);
+    await readQrFromImage(png(1000, 700), medium);
     expect(sidesAsked(medium)).toEqual([1000, 800]);
 
     const small = toolsFor(300, 200, () => nothing);
-    await readQrFromImage(png, small);
+    await readQrFromImage(png(300, 200), small);
     expect(sidesAsked(small)).toEqual([300]);
   });
 
+  it("refuses a picture whose own header says 20,000 by 20,000, whatever the webview says", async () => {
+    const tools = toolsFor(200, 200, () => code);
+    const huge = new Blob([jpeg(frame(0xc0, 20_000, 20_000))]);
+    expect(await readQrFromImage(huge, tools)).toEqual({
+      ok: false,
+      reason: "That picture is too large.",
+    });
+    expect(tools.size).not.toHaveBeenCalled();
+    expect(tools.pixels).not.toHaveBeenCalled();
+  });
+
+  it("refuses a picture the webview says is too large, whatever its header says", async () => {
+    const tools = toolsFor(20_000, 20_000, () => code);
+    expect(await readQrFromImage(png(200, 200), tools)).toEqual({
+      ok: false,
+      reason: "That picture is too large.",
+    });
+    expect(tools.pixels).not.toHaveBeenCalled();
+  });
+
+  it("says so when the picture's size cannot be read from the file", async () => {
+    const tools = toolsFor(100, 100, () => code);
+    expect(await readQrFromImage(new Blob([PNG]), tools)).toEqual({
+      ok: false,
+      reason: "That picture could not be opened.",
+    });
+    expect(tools.size).not.toHaveBeenCalled();
+    expect(tools.pixels).not.toHaveBeenCalled();
+  });
+
+  it("tries a picture at its real size when the webview reports a smaller one", async () => {
+    const tools = toolsFor(1920, 1080, () => nothing);
+    await readQrFromImage(png(3840, 2160), tools);
+    expect(sidesAsked(tools)).toEqual([3840, 1600, 800]);
+  });
+
+  it("reads the start of the file once", async () => {
+    const file = png(100, 100);
+    const slice = vi.spyOn(file, "slice");
+    await readQrFromImage(file, toolsFor(100, 100, () => code));
+    expect(slice.mock.calls).toEqual([[0, HEADER_BYTES]]);
+  });
+
   it("says so when there is no code", async () => {
-    expect(await readQrFromImage(png, toolsFor(100, 100, () => nothing))).toEqual({
+    expect(await readQrFromImage(png(100, 100), toolsFor(100, 100, () => nothing))).toEqual({
       ok: false,
       reason: "No QR code was found in that picture.",
     });
@@ -258,7 +450,7 @@ describe("readQrFromImage", () => {
     tools.size.mockImplementation(() => {
       throw new Error("thrown at once");
     });
-    expect(await readQrFromImage(png, tools)).toEqual(unopened);
+    expect(await readQrFromImage(png(100, 100), tools)).toEqual(unopened);
 
     // A file moved or deleted after it was chosen: its bytes can no longer be read.
     const gone = {

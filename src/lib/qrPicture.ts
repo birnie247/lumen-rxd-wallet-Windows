@@ -4,6 +4,8 @@ import decodeQR from "qr/decode.js";
 export const MAX_FILE_BYTES = 40 * 1024 * 1024;
 /** A picture with more pixels is refused before it is decoded: a tiny file can claim a huge picture. */
 export const MAX_PIXELS = 50_000_000;
+/** How much of the start of a file is read to find its size. */
+export const HEADER_BYTES = 1024 * 1024;
 /** The longer side of the largest canvas pixels are taken from. */
 export const MAX_SIDE = 4096;
 /** Sizes tried after the first: a code that fills a large picture can read better scaled down. */
@@ -37,6 +39,92 @@ export function pictureKind(firstBytes: Uint8Array): PictureKind | null {
   if (text.startsWith("RIFF") && text.startsWith("WEBP", 8)) return "webp";
   if (text.startsWith("BM")) return "bmp";
   return null;
+}
+
+interface Size {
+  width: number;
+  height: number;
+}
+
+/** The size in a JPEG's frame header, found by walking the segments before the picture data. */
+function jpegSize(view: DataView): Size | null {
+  let at = 2;
+  while (view.getUint8(at) === 0xff) {
+    while (view.getUint8(at + 1) === 0xff) at++;
+    const marker = view.getUint8(at + 1);
+    if (marker === 0xda) return null; // the picture data begins
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
+      at += 2; // a marker without a length
+      continue;
+    }
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
+    }
+    const length = view.getUint16(at + 2);
+    if (length < 2) return null;
+    at += 2 + length;
+  }
+  return null;
+}
+
+/** The size in the header of a WebP's first chunk. */
+function webpSize(view: DataView): Size | null {
+  switch (view.getUint32(12)) {
+    case 0x56503858: // "VP8X"
+      return {
+        width: 1 + view.getUint16(24, true) + view.getUint8(26) * 0x10000,
+        height: 1 + view.getUint16(27, true) + view.getUint8(29) * 0x10000,
+      };
+    case 0x56503820: // "VP8 "
+      if (view.getUint16(23) !== 0x9d01 || view.getUint8(25) !== 0x2a) return null;
+      return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff };
+    case 0x5650384c: { // "VP8L"
+      if (view.getUint8(20) !== 0x2f) return null;
+      const bits = view.getUint32(21, true);
+      return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >>> 14) & 0x3fff) };
+    }
+    default:
+      return null;
+  }
+}
+
+function bmpSize(view: DataView): Size | null {
+  const headerSize = view.getUint32(14, true);
+  if (headerSize === 12) {
+    return { width: view.getUint16(18, true), height: view.getUint16(20, true) };
+  }
+  if (headerSize < 40) return null;
+  // A negative height means that the rows are stored top down.
+  return { width: view.getInt32(18, true), height: Math.abs(view.getInt32(22, true)) };
+}
+
+function statedSize(view: DataView, kind: PictureKind): Size | null {
+  switch (kind) {
+    case "png":
+      if (view.getUint32(12) !== 0x49484452) return null; // "IHDR"
+      return { width: view.getUint32(16), height: view.getUint32(20) };
+    case "gif":
+      return { width: view.getUint16(6, true), height: view.getUint16(8, true) };
+    case "bmp":
+      return bmpSize(view);
+    case "webp":
+      return webpSize(view);
+    case "jpeg":
+      return jpegSize(view);
+  }
+}
+
+/** Width and height in pixels as the file's own header states them, or null when they cannot be read. Pure. */
+export function pixelSize(
+  bytes: Uint8Array,
+  kind: PictureKind
+): { width: number; height: number } | null {
+  try {
+    const size = statedSize(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), kind);
+    return size && size.width > 0 && size.height > 0 ? size : null;
+  } catch {
+    return null; // a DataView throws on a read past the end: the header is cut short
+  }
 }
 
 /** What the page's own picture decoder does. Tests stand in for it. */
@@ -97,14 +185,19 @@ export async function readQrFromImage(
 ): Promise<QrRead> {
   if (blob.size > MAX_FILE_BYTES) return refuse("That picture is too large.");
   try {
-    const firstBytes = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
-    if (!pictureKind(firstBytes)) return refuse("That is not a picture this wallet can read.");
+    const header = new Uint8Array(await blob.slice(0, HEADER_BYTES).arrayBuffer());
+    const kind = pictureKind(header);
+    if (!kind) return refuse("That is not a picture this wallet can read.");
 
-    const { width, height } = await tools.size(blob);
-    if (width * height > MAX_PIXELS) return refuse("That picture is too large.");
+    // The file's own numbers: a webview may work an image's size out from its stated resolution.
+    const size = pixelSize(header, kind);
+    if (!size) return refuse("That picture could not be opened.");
+    if (size.width * size.height > MAX_PIXELS) return refuse("That picture is too large.");
+    const shown = await tools.size(blob);
+    if (shown.width * shown.height > MAX_PIXELS) return refuse("That picture is too large.");
 
     // Its own size first: a small code in a large screenshot is lost when scaled down.
-    const first = Math.min(Math.max(width, height), MAX_SIDE);
+    const first = Math.min(Math.max(size.width, size.height), MAX_SIDE);
     for (const side of [first, ...SMALLER_SIDES.filter((smaller) => smaller < first)]) {
       const text = decodePixels(await tools.pixels(blob, side));
       if (text !== null) return { ok: true, text };
