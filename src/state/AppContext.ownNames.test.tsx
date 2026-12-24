@@ -12,7 +12,12 @@ const OTHER_SERVER = "wss://electrumx.radiantcore.org:443";
 const disk = vi.hoisted(() => new Map<string, unknown>());
 const saves = vi.hoisted(() => ({ all: [] as unknown[], wait: null as Promise<void> | null }));
 /** What the next scan finds, and the receive address on display. */
-const wallet = vi.hoisted(() => ({ addresses: [] as unknown[], current: "", push: () => {} }));
+const wallet = vi.hoisted(() => ({
+  addresses: [] as unknown[],
+  current: "",
+  push: () => {},
+  wait: null as Promise<void> | null,
+}));
 
 /** The app's Rust storage commands, over an in-memory "disk". */
 vi.mock("@tauri-apps/api/core", () => ({
@@ -41,6 +46,7 @@ vi.mock("../lib/walletService", () => ({
     onConnection() {}
     async connect() {}
     async scan() {
+      await wallet.wait;
       return {
         confirmed: 0n,
         unconfirmed: 0n,
@@ -101,6 +107,7 @@ beforeEach(() => {
   saves.all = [];
   saves.wait = null;
   wallet.current = "1receive1";
+  wallet.wait = null;
   wallet.addresses = [
     address("1receive0", 0, 0, true),
     address("1receive1", 0, 1, false),
@@ -124,6 +131,8 @@ type Api = { current: ReturnType<typeof useApp> };
 
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const unlock = (api: Api) => act(() => api.current.unlock(RIGHT));
+/** A scan the server causes: a pushed change, or a reconnect. */
+const serverScan = () => act(async () => wallet.push());
 const refresh = (api: Api) => act(() => api.current.refresh());
 const openPage = (api: Api) => act(async () => api.current.checkOwnNames());
 const lock = (api: Api) => act(async () => api.current.lock());
@@ -242,21 +251,70 @@ describe("the names this wallet holds", () => {
   });
 
   it("asks nothing before the first scan", async () => {
+    let scanned!: () => void;
+    wallet.wait = new Promise((resolve) => (scanned = resolve));
     const api = await started();
-    await openPage(api);
+    let opened!: Promise<void>;
+    await act(async () => {
+      opened = api.current.unlock(RIGHT);
+    });
+    expect(api.current.phase).toBe("ready");
     expect(api.current.scan).toBeNull();
+    await openPage(api);
     expect(find).not.toHaveBeenCalled();
+    await act(async () => {
+      scanned();
+      await opened;
+    });
+    expect(find).toHaveBeenCalledTimes(1);
   });
 
   it("does not ask again within ten minutes of a check that worked", async () => {
     const api = await unlocked();
     await pass(9 * MINUTE);
-    await act(async () => wallet.push());
+    await refresh(api);
+    await openPage(api);
     expect(find).toHaveBeenCalledTimes(1);
     await pass(MINUTE);
     expect(find).toHaveBeenCalledTimes(1);
+    await openPage(api);
+    expect(find).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again after a Refresh once ten minutes have passed", async () => {
+    const api = await unlocked();
+    await pass(11 * MINUTE);
     await refresh(api);
     expect(find).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends nothing for scans the server causes, however much time has passed", async () => {
+    const api = await unlocked();
+    const before = api.current.scan;
+    await pass(11 * MINUTE);
+    await serverScan();
+    expect(api.current.scan).not.toBe(before); // the scan was applied
+    await pass(60 * MINUTE);
+    await serverScan();
+    expect(find).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not try a failed check again for a scan the server causes", async () => {
+    find.mockResolvedValueOnce(UNAVAILABLE);
+    await unlocked();
+    await pass(11 * MINUTE);
+    await serverScan();
+    expect(find).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a new receive address as the wallet's before a scan has listed it", async () => {
+    const api = await unlocked();
+    wallet.current = "1receive9";
+    await openPage(api);
+    expect(find).toHaveBeenCalledTimes(2);
+    const [asked, own] = find.mock.calls[1];
+    expect(asked[0]).toBe("1receive9");
+    expect(own.has("1receive9")).toBe(true);
   });
 
   it("tries a failed check again when a page opens a minute later", async () => {
@@ -283,9 +341,9 @@ describe("the names this wallet holds", () => {
   });
 
   it("asks again when the asked addresses changed", async () => {
-    const api = await unlocked();
+    await unlocked();
     wallet.addresses = [...wallet.addresses, address("1receive3", 0, 3, true)];
-    await refresh(api);
+    await serverScan();
     expect(find).toHaveBeenCalledTimes(2);
     expect(find.mock.calls[1][0]).toEqual(["1receive1", "1receive0", "1receive3", "1change0"]);
   });
@@ -333,6 +391,14 @@ describe("the names this wallet holds", () => {
     await openPage(api);
     expect(find).toHaveBeenCalledTimes(2);
     expect(api.current.ownNames).toEqual([ALICE]);
+  });
+
+  it("shows no names past sixty minutes to a page that opens before the timer has fired", async () => {
+    const api = await unlocked();
+    vi.setSystemTime(Date.now() + 61 * MINUTE); // the clock moves; no timer runs
+    heldCheck();
+    await openPage(api);
+    expect(api.current.ownNames).toEqual([]);
   });
 
   it("stops a running check and hides the names when a switch is turned off", async () => {

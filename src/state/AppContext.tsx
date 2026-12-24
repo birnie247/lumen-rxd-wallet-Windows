@@ -210,11 +210,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /**
    * Ask which names the wallet holds, if a check is due. This sends the
-   * wallet's used addresses to a server, so it is called only when a scan was
-   * applied, a page opened, the feature was switched on or a check ended.
+   * wallet's used addresses to a server, so time alone makes a check due only
+   * when the user did something: opened a page, pressed Refresh or switched
+   * the feature on. Without the user (a scan was applied, which the server can
+   * cause, or a check ended) only addresses not yet asked about are a reason.
    * Never call it from a timer.
    */
-  const checkOwnNames = useCallback(() => {
+  const startNamesCheck = useCallback((byUser: boolean) => {
     const svc = serviceRef.current;
     const known = scanRef.current;
     const check = namesCheckRef.current;
@@ -223,12 +225,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (svc.network !== "mainnet") return;
     const addresses = addressesToAsk(known.walletAddresses, svc.currentAddress.address);
     const asked = addresses.join(",");
+    if (!byUser && check.last?.asked === asked) return;
     if (!checkIsDue(check.last, asked, Date.now())) return;
     const running = new AbortController();
     check.running = running;
-    findOwnNames(addresses, new Set(known.walletAddresses.map((a) => a.address)), {
-      signal: running.signal,
-    }).then(
+    // The scan may not list a receive address made since; it is the wallet's too.
+    const own = new Set([svc.currentAddress.address, ...known.walletAddresses.map((a) => a.address)]);
+    findOwnNames(addresses, own, { signal: running.signal }).then(
       (result) => {
         // Stopped by a lock, another wallet or server, or a switch turned off.
         if (running.signal.aborted) return;
@@ -237,7 +240,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         check.last = { asked, at, ok: result.status === "ok" };
         if (result.status === "ok") setFoundNames({ names: result.names, at });
         // The addresses may have changed while it ran.
-        checkOwnNames();
+        startNamesCheck(false);
       },
       () => {
         /* it rejects only when it was stopped */
@@ -257,6 +260,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => setNamesTick((tick) => tick + 1), namesNow.next - Date.now());
     return () => clearTimeout(timer);
   }, [namesNow]);
+  const checkOwnNames = useCallback(() => {
+    // The timer can be late (the clock moved, the computer slept): draw what is true now.
+    setNamesTick((tick) => tick + 1);
+    startNamesCheck(true);
+  }, [startNamesCheck]);
   const ownNames = namesNow && ownNamesEnabled(settings) ? namesNow.shown : NO_NAMES;
 
   const doRescan = useCallback(async () => {
@@ -272,7 +280,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (current()) {
         scanRef.current = result;
         setScan(result);
-        checkOwnNames();
+        startNamesCheck(false);
       }
     } catch (e) {
       // The previous scan stays on screen: a failed refresh is not an empty wallet.
@@ -280,7 +288,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } finally {
       if (current()) setScanning(false);
     }
-  }, [checkOwnNames]);
+  }, [startNamesCheck]);
 
   const teardown = useCallback(() => {
     sessionRef.current += 1;
@@ -464,10 +472,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ) {
         await startRuntime(mnemonicRef.current, coinTypeRef.current, next);
       } else if (namesOn && !namesWereOn) {
-        checkOwnNames();
+        startNamesCheck(true);
       }
     },
-    [startRuntime, stopNamesCheck, checkOwnNames],
+    [startRuntime, stopNamesCheck, startNamesCheck],
   );
 
   const changePassword = useCallback(
@@ -485,7 +493,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     await doRescan();
-  }, [doRescan]);
+    startNamesCheck(true);
+  }, [doRescan, startNamesCheck]);
 
   const newAddress = useCallback(async () => {
     const svc = serviceRef.current;
