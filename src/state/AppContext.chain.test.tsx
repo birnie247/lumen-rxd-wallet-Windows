@@ -180,6 +180,10 @@ async function liveUpdate(...rows: HistoryItem[]) {
 
 const pressRefresh = (api: Api) => act(async () => void api.current.refresh());
 const newBlock = () => act(async () => svc.onBlock!());
+/** Time passes: the clock moves on, and a check that was held starts when its minute is up. */
+const wait = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+/** Whether a check is held, to start when a minute has passed since the last one started. */
+const held = () => vi.getTimerCount() > 0;
 
 async function atUnlock(): Promise<Api> {
   const api: { current: ReturnType<typeof useApp> | null } = { current: null };
@@ -193,6 +197,9 @@ async function atUnlock(): Promise<Api> {
     </AppProvider>,
   );
   await waitFor(() => expect(api.current?.phase).toBe("unlock"));
+  // From here on the app's one timer, for a held check, is the test's to move with the
+  // clock. Not before: Testing Library's waitFor needs a real one.
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   return api as Api;
 }
 
@@ -205,10 +212,11 @@ async function startUnlock(api: Api) {
   });
 }
 
-/** An unlocked wallet with these rows; its first check is running. */
+/** An unlocked wallet with these rows; its first check is running, started at START. */
 async function unlocked(...rows: HistoryItem[]): Promise<Api> {
   const api = await atUnlock();
   await startUnlock(api);
+  vi.setSystemTime(START); // vi.waitFor moves a faked clock on
   await settleScan(load(...rows));
   expect(svc.onChange).not.toBeNull();
   return api;
@@ -282,6 +290,7 @@ describe("what the line says", () => {
     await liveUpdate(row(1, BASE + 1));
     expect(api.current.line?.kind).toBe("verified");
     expect(count("checkChain")).toBe(1);
+    expect(held()).toBe(false);
   });
 
   it("is not verified when the check fails, and no row keeps a proof", async () => {
@@ -334,6 +343,7 @@ describe("the proofs on the rows", () => {
     await liveUpdate(row(3, 0), row(2, BASE + 2), row(1, BASE - 1));
     expect(marks(api)).toEqual({ 3: undefined, 2: true, 1: undefined });
     expect(count("checkChain")).toBe(1);
+    expect(held()).toBe(false);
   });
 
   it("gives a payment that confirms a minute after a check its proof without a Refresh", async () => {
@@ -350,6 +360,7 @@ describe("the proofs on the rows", () => {
   it("drops a proof when its row moves to another block, and checks again", async () => {
     const api = await unlocked(row(1, BASE + 1));
     await pass(BASE + 5);
+    vi.setSystemTime(START + MINUTE);
     await liveUpdate(row(1, BASE + 2));
     expect(marks(api)).toEqual({ 1: undefined });
     expect(count("checkChain")).toBe(2);
@@ -363,6 +374,7 @@ describe("the proofs on the rows", () => {
     await pass(BASE + 5, [2]); // a proof that failed is a result too
     await liveUpdate(...rows);
     expect(count("checkChain")).toBe(1);
+    expect(held()).toBe(false);
     expect(marks(api)).toEqual({ 3: true, 2: false, 1: undefined });
   });
 
@@ -374,6 +386,7 @@ describe("the proofs on the rows", () => {
     expect(marks(api)).toEqual({ 1: undefined });
     await liveUpdate(row(1, BASE - 1));
     expect(count("checkChain")).toBe(1);
+    expect(held()).toBe(false);
   });
 
   it("starts no check for a ninth confirmed payment without a proof", async () => {
@@ -384,6 +397,7 @@ describe("the proofs on the rows", () => {
     expect(marks(api)).toMatchObject({ 9: true, 2: true, 1: undefined });
     await liveUpdate(...rows);
     expect(count("checkChain")).toBe(1);
+    expect(held()).toBe(false);
   });
 
   it("proves the rows on screen when the chain has passed, not those from when the check began", async () => {
@@ -394,6 +408,7 @@ describe("the proofs on the rows", () => {
     await settleProofs();
     expect(marks(api)).toEqual({ 2: true, 1: true });
     expect(count("checkChain")).toBe(1);
+    expect(held()).toBe(false);
   });
 
   it("lets a check that is running prove a row that comes meanwhile, instead of starting over", async () => {
@@ -405,6 +420,7 @@ describe("the proofs on the rows", () => {
     await pass(BASE + 6);
     expect(marks(api)).toEqual({ 2: true, 1: true });
     expect(count("checkChain")).toBe(2);
+    expect(held()).toBe(false);
   });
 
   it("checks once more when a check ends and a newer row has no proof", async () => {
@@ -414,10 +430,14 @@ describe("the proofs on the rows", () => {
     expect(count("checkChain")).toBe(1);
     await settleProofs();
     expect(marks(api)).toEqual({ 2: undefined, 1: true });
+    // Not at once: a minute after the check that has just ended started.
+    expect(count("checkChain")).toBe(1);
+    await wait(MINUTE);
     expect(count("checkChain")).toBe(2);
     await pass(BASE + 5);
     expect(marks(api)).toEqual({ 2: true, 1: true });
     expect(count("checkChain")).toBe(2);
+    expect(held()).toBe(false);
   });
 });
 
@@ -441,8 +461,10 @@ describe("Refresh", () => {
     await pass(BASE + 5);
     await pressRefresh(api);
     await settleScan(load(row(2, BASE + 2), row(1, BASE + 1)));
+    expect(held()).toBe(false);
     await pass(BASE + 6);
     expect(count("checkChain")).toBe(2);
+    expect(held()).toBe(false);
     expect(marks(api)).toEqual({ 2: true, 1: true });
   });
 
@@ -555,9 +577,11 @@ describe("a new block", () => {
   it("tries a failed check again at the next block", async () => {
     const api = await unlocked(row(1, BASE + 1));
     await settleChain(failed("no independent server could confirm the chain tip"));
+    vi.setSystemTime(START + MINUTE);
     await newBlock();
     expect(count("checkChain")).toBe(2);
     await pass(BASE + 5, [1]); // a failed proof is tried again too
+    vi.setSystemTime(START + 2 * MINUTE);
     await newBlock();
     expect(count("checkChain")).toBe(3);
     await pass(BASE + 6);
@@ -570,6 +594,7 @@ describe("a new block", () => {
     await pressRefresh(api);
     await settleScan(load(row(1, BASE + 1)));
     await settleChain(failed("the server did not answer the check"));
+    vi.setSystemTime(START + MINUTE);
     await newBlock();
     expect(count("checkChain")).toBe(3);
   });
@@ -582,6 +607,95 @@ describe("a new block", () => {
     await startUnlock(api);
     await settleScan(load());
     expect(count("watchBlocks")).toBe(2);
+  });
+});
+
+describe("a minute between checks", () => {
+  const NO_ANSWER = "the server did not answer the check";
+
+  it("holds a check a new block asks for until a minute after the last one started", async () => {
+    await unlocked(row(1, BASE + 1));
+    await wait(10_000);
+    await settleChain(failed(NO_ANSWER));
+    await newBlock();
+    expect(count("checkChain")).toBe(1);
+    // Counted from the start of the last check, ten seconds before it ended.
+    await wait(49_999);
+    expect(count("checkChain")).toBe(1);
+    await wait(1);
+    expect(count("checkChain")).toBe(2);
+  });
+
+  it("holds a check a row asks for as well", async () => {
+    const api = await unlocked(row(1, 0));
+    await pass(BASE + 5);
+    await wait(59_999);
+    await liveUpdate(row(1, BASE + 1));
+    expect(count("checkChain")).toBe(1);
+    await wait(1);
+    expect(count("checkChain")).toBe(2);
+    await pass(BASE + 5);
+    expect(marks(api)).toEqual({ 1: true });
+  });
+
+  it("does not hold a Refresh", async () => {
+    const api = await unlocked(row(1, BASE + 1));
+    await settleChain(failed(NO_ANSWER));
+    await newBlock();
+    expect(held()).toBe(true);
+    await pressRefresh(api);
+    await settleScan(load(row(1, BASE + 1)));
+    expect(count("checkChain")).toBe(2);
+    // Its check is also the one the block asked for: none starts beside it when the minute is up.
+    expect(held()).toBe(false);
+    await wait(MINUTE);
+    expect(count("checkChain")).toBe(2);
+    await settleChain(failed(NO_ANSWER));
+    // Nor is the next Refresh held, a minute or not.
+    await pressRefresh(api);
+    await failScan();
+    expect(count("checkChain")).toBe(3);
+    expect(svc.mostRunning).toBe(1);
+  });
+
+  it("starts the held check when the minute is up, once", async () => {
+    await unlocked(row(1, BASE + 1));
+    await settleChain(failed(NO_ANSWER));
+    await newBlock();
+    await wait(20_000);
+    await newBlock();
+    expect(vi.getTimerCount()).toBe(1);
+    expect(count("checkChain")).toBe(1);
+    await wait(40_000);
+    expect(count("checkChain")).toBe(2);
+    expect(held()).toBe(false);
+    await settleChain(failed(NO_ANSWER));
+    await wait(10 * MINUTE);
+    expect(count("checkChain")).toBe(2);
+  });
+
+  it("does not start a held check that no row asks for any more", async () => {
+    await unlocked(row(1, 0));
+    await pass(BASE + 5);
+    await liveUpdate(row(1, BASE + 1));
+    expect(held()).toBe(true);
+    await liveUpdate(row(1, 0)); // its block was replaced: unconfirmed again
+    await wait(MINUTE);
+    expect(count("checkChain")).toBe(1);
+    expect(held()).toBe(false);
+  });
+
+  it("drops a held check at a lock", async () => {
+    const api = await unlocked(row(1, BASE + 1));
+    await settleChain(failed(NO_ANSWER));
+    await newBlock();
+    expect(held()).toBe(true);
+    act(() => api.current.lock());
+    expect(held()).toBe(false);
+    // Nor does it start in the next session, whose first check waits for a scan that works.
+    await startUnlock(api);
+    await wait(MINUTE);
+    expect(count("checkChain")).toBe(1);
   });
 });
 
@@ -604,8 +718,10 @@ describe("a check that is still running", () => {
     expect(words(api)).toBe("Checking the chain…");
     expect(marks(api)).toEqual({ 1: undefined });
     // The old one's end does not count as the end of the new one.
+    vi.setSystemTime(START + 2 * MINUTE);
     await newBlock();
     expect(count("checkChain")).toBe(2);
+    expect(held()).toBe(false);
     expect(count("proveRows")).toBe(stage === "chain" ? 0 : 1);
     await pass(BASE + 6);
     expect(api.current.line).toEqual({ kind: "verified", tip: BASE + 6 });

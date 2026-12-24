@@ -64,7 +64,16 @@ const ANNOUNCE_EVERY_MS = 60_000;
 /** A new block starts no check within this time of one that ended verified. */
 const CHECK_EVERY_MS = 5 * 60_000;
 
+/** A check that Refresh did not ask for starts no sooner than this after the last one started. */
+const CHECK_SPACING_MS = 60_000;
+
 type UnlockStage = "searching" | "widened" | "settled";
+
+/** Who asks for a chain check: a session's first scan, Refresh, a new block, or a row without a result. */
+type CheckAsker = "first" | "refresh" | "block" | "row";
+
+/** A check that waits for CHECK_SPACING_MS to be up, and who asked for it: a block, if any did. */
+type HeldCheck = { by: "block" | "row"; timer: ReturnType<typeof setTimeout> };
 
 /** "error": the wallet file exists but cannot be read; nothing may be created over it. */
 export type Phase = "loading" | "setup" | "unlock" | "ready" | "error";
@@ -189,6 +198,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const checkRunningRef = useRef(false);
   /** When the last check ended, if it ended verified. */
   const verifiedAtRef = useRef<number | null>(null);
+  /** When the newest check of this session started. */
+  const checkStartedAtRef = useRef(-Infinity);
+  /** The check that is waiting for its minute to be up, if one is. */
+  const heldCheckRef = useRef<HeldCheck | null>(null);
 
   const clearError = useCallback(() => setError(null), []);
   const arrivalShown = useCallback(() => setArrivalPending(false), []);
@@ -272,16 +285,47 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * waits for it. The service must never run two checks at once, so asking for
    * one while another runs only makes that one out of date: nothing of it is
    * used, and the new one starts when it ends.
+   *
+   * Only a session's first check and Refresh's start whenever they are asked
+   * for. One that a block or a row asks for starts no sooner than a minute after
+   * the last one started, so that the wallet's own server cannot make checks run
+   * back to back. Asked for earlier, it is held, by one timer, and starts when
+   * the minute is up if it is still wanted.
    */
-  const startCheck = useCallback(async () => {
+  const startCheck = useCallback(async (by: CheckAsker) => {
     const svc = serviceRef.current;
     if (!svc || !checksChainRef.current) return;
+    if (by === "block" || by === "row") {
+      if (checkRunningRef.current) return;
+      const since = Date.now() - checkStartedAtRef.current;
+      // A negative time: the clock was set back.
+      if (since >= 0 && since < CHECK_SPACING_MS) {
+        if (heldCheckRef.current) {
+          if (by === "block") heldCheckRef.current.by = by;
+          return;
+        }
+        const held: HeldCheck = {
+          by,
+          timer: setTimeout(() => {
+            heldCheckRef.current = null;
+            // A block's is wanted whatever the rows say; a row's only while one still has no result.
+            if (held.by === "block" || (snapshotRef.current && proofMissing())) void startCheck(held.by);
+          }, CHECK_SPACING_MS - since),
+        };
+        heldCheckRef.current = held;
+        return;
+      }
+    }
     checkSeqRef.current += 1;
     if (checkRunningRef.current) return;
     checkRunningRef.current = true;
+    // Whoever asked for a held check, this one is it.
+    clearTimeout(heldCheckRef.current?.timer);
+    heldCheckRef.current = null;
     const session = sessionRef.current;
     for (;;) {
       const seq = checkSeqRef.current;
+      checkStartedAtRef.current = Date.now();
       const result = await svc.checkChain();
       // The session is over: what is in the refs belongs to the next one.
       if (session !== sessionRef.current) return;
@@ -302,10 +346,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setChain(result);
       setProofs(snapshot && { checked, proven });
       setScan((shown) => shown && { ...shown, history: rows });
-      // A row that came or moved while the proofs were fetched has none yet.
-      if (!snapshot || !proofMissing()) break;
+      break;
     }
     checkRunningRef.current = false;
+    // A row that came or moved while the proofs were fetched has none yet.
+    if (snapshotRef.current && proofMissing()) void startCheck("row");
   }, [proofMissing]);
 
   /** The server announced a block: check again, unless a check ended verified a short while ago. */
@@ -315,7 +360,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const since = Date.now() - verifiedAtRef.current;
       if (since >= 0 && since <= CHECK_EVERY_MS) return; // negative: the clock was set back
     }
-    void startCheck();
+    void startCheck("block");
   }, [startCheck]);
 
   /** Scan, and show the result. `wantsCheck`: check the chain after it, whatever it brings (Refresh). */
@@ -329,7 +374,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const startedAt = unlockStageRef.current;
     // An older scan that finishes last must not replace a newer one's result.
     const current = () => session === sessionRef.current && seq === scanSeqRef.current;
-    let checkDue = wantsCheck;
+    let asker: CheckAsker | null = wantsCheck ? "refresh" : null;
     setScanning(true);
     try {
       const result = await svc.scan();
@@ -340,12 +385,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setScanFailed(false);
         noteArrivals(result, startedAt);
         // The session's first check, or a row that the last one did not prove.
-        if (
-          checkSeqRef.current === 0 ||
-          (!checkRunningRef.current && snapshotRef.current && proofMissing())
-        ) {
-          checkDue = true;
-        }
+        if (checkSeqRef.current === 0) asker ??= "first";
+        else if (!checkRunningRef.current && snapshotRef.current && proofMissing()) asker ??= "row";
       }
     } catch (e) {
       // The previous scan stays on screen: a failed refresh is not an empty wallet.
@@ -356,7 +397,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } finally {
       if (current()) setScanning(false);
     }
-    if (checkDue && session === sessionRef.current) void startCheck();
+    if (asker && session === sessionRef.current) void startCheck(asker);
   }, [noteArrivals, proofMissing, startCheck]);
 
   const teardown = useCallback(() => {
@@ -374,6 +415,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     checkSeqRef.current = 0;
     checkRunningRef.current = false;
     verifiedAtRef.current = null;
+    checkStartedAtRef.current = -Infinity;
+    clearTimeout(heldCheckRef.current?.timer);
+    heldCheckRef.current = null;
     setChain(null);
     setProofs(null);
     setScanFailed(false);
