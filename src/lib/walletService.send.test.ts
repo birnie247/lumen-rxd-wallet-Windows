@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { radiantjs } from "@radiant-core/sdk";
+import { nftScript, radiantjs } from "@radiant-core/sdk";
 import { GENESIS } from "./network";
 import type { WalletService } from "./walletService";
 import {
+  coin,
   inputsVerify,
   makeWallet,
   OTHER_ADDRESS,
   outputTotal,
   P2SH_ADDRESS,
   RXD,
+  spentBy,
   utxoFor,
 } from "../test/fixtures";
 
@@ -85,6 +87,16 @@ describe("building a payment", () => {
     const [first] = new radiantjs.Transaction(plan.hex).inputs;
     expect(plan.coin).toBe(`${first.prevTxId.toString("hex")}:${first.outputIndex}`);
   });
+
+  it("spells its coin's ID in lowercase when the server spelled it in capitals", () => {
+    const svc = makeWallet();
+    const utxo = { ...utxoFor(svc.addresses[0], 10n * RXD), txid: "AB".repeat(32), vout: 2 };
+    const plan = svc.buildPayment([utxo], OTHER_ADDRESS, RXD);
+    expect(plan.coin).toBe(`${"ab".repeat(32)}:2`);
+    // The same coin the signed transaction spends.
+    const [first] = new radiantjs.Transaction(plan.hex).inputs;
+    expect(plan.coin).toBe(`${first.prevTxId.toString("hex")}:${first.outputIndex}`);
+  });
 });
 
 describe("Max", () => {
@@ -105,6 +117,126 @@ describe("Max", () => {
     const svc = makeWallet();
     expect(svc.maxSendable([utxoFor(svc.addresses[0], 1000n)])).toBe(0n);
     expect(svc.maxSendable([])).toBe(0n);
+  });
+});
+
+describe("a payment that must spend a given coin", () => {
+  const REFUSED = /^Internal error: the coin an earlier payment used is not spendable$/;
+  /** The network's floor: 10,000 photons for each byte of the transaction. */
+  const feeFloor = (hex: string) => BigInt(hex.length / 2) * 10_000n;
+
+  /** A wallet with a large coin and a small one, on two addresses. */
+  function funded() {
+    const svc = makeWallet(1);
+    const large = utxoFor(svc.addresses[0], 10n * RXD);
+    const small = utxoFor(svc.addresses[1], RXD);
+    return { svc, large, small, utxos: [large, small] };
+  }
+
+  it("spends the required coin, first, and names it as the plan's coin", () => {
+    const { svc, large, small, utxos } = funded();
+    // Left to itself, the wallet pays this from the large coin alone.
+    expect(spentBy(svc.buildPayment(utxos, OTHER_ADDRESS, 2n * RXD).hex)).toEqual([coin(large)]);
+
+    const plan = svc.buildPayment(utxos, OTHER_ADDRESS, 2n * RXD, coin(small));
+    expect(spentBy(plan.hex)).toEqual([coin(small), coin(large)]);
+    expect(plan.coin).toBe(coin(small));
+    expect(plan.fee).toBe(11n * RXD - outputTotal(plan.hex));
+    expect(plan.fee).toBeGreaterThanOrEqual(feeFloor(plan.hex));
+    expect(inputsVerify(plan.hex, utxos)).toBe(true);
+  });
+
+  it("uses the required coin alone when it covers the payment", () => {
+    const { svc, small, utxos } = funded();
+    const plan = svc.buildPayment(utxos, OTHER_ADDRESS, RXD / 2n, coin(small));
+    expect(spentBy(plan.hex)).toEqual([coin(small)]);
+    expect(plan.coin).toBe(coin(small));
+    // What the coin has left comes back as change.
+    expect(plan.change).toBeGreaterThan(0n);
+    expect(plan.amount + plan.fee + plan.change).toBe(RXD);
+    expect(plan.fee).toBeGreaterThanOrEqual(feeFloor(plan.hex));
+    expect(inputsVerify(plan.hex, utxos)).toBe(true);
+  });
+
+  it("adds other coins when the required coin is too small", () => {
+    const svc = makeWallet(2);
+    const [large, middle, small] = [10n * RXD, 3n * RXD, RXD].map((value, i) =>
+      utxoFor(svc.addresses[i], value),
+    );
+    const utxos = [middle, small, large];
+    // What is still missing comes from the largest of the others...
+    const two = svc.buildPayment(utxos, OTHER_ADDRESS, 5n * RXD, coin(small));
+    expect(spentBy(two.hex)).toEqual([coin(small), coin(large)]);
+    // ...and from the next one too, when that is not enough.
+    const three = svc.buildPayment(utxos, OTHER_ADDRESS, 12n * RXD, coin(small));
+    expect(spentBy(three.hex)).toEqual([coin(small), coin(large), coin(middle)]);
+    // A coin that covers the amount, but not the fee with it, is too small as well.
+    const forTheFee = svc.buildPayment(utxos, OTHER_ADDRESS, RXD - 1000n, coin(small));
+    expect(spentBy(forTheFee.hex)).toEqual([coin(small), coin(large)]);
+    for (const plan of [two, three, forTheFee]) {
+      expect(plan.coin).toBe(coin(small));
+      expect(plan.fee).toBeGreaterThanOrEqual(feeFloor(plan.hex));
+      expect(inputsVerify(plan.hex, utxos)).toBe(true);
+    }
+  });
+
+  it("says there is not enough when the required coin and all the others cannot cover the payment", () => {
+    const { svc, small, utxos } = funded();
+    expect(() => svc.buildPayment(utxos, OTHER_ADDRESS, 20n * RXD, coin(small))).toThrow(
+      /Insufficient funds/,
+    );
+  });
+
+  it("refuses a required coin that is not in the wallet, or that carries a token", () => {
+    const { svc, large, small } = funded();
+    // A token's coin, as the server marks one, and as its own script shows it.
+    const marked = { ...small, refs: [{ ref: "y", type: "single" }] };
+    const token = { ...small, script: nftScript(svc.addresses[1].address, "11".repeat(32) + "00000000") };
+    for (const utxos of [[large], [large, marked], [large, token]]) {
+      // Whatever the amount: one the other coin covers, and everything (Max).
+      for (const amount of [RXD, svc.maxSendable(utxos)]) {
+        expect(() => svc.buildPayment(utxos, OTHER_ADDRESS, amount, coin(small))).toThrow(REFUSED);
+      }
+    }
+  });
+
+  it("keeps the required coin in a Max payment", () => {
+    const { svc, large, small, utxos } = funded();
+    const plan = svc.buildPayment(utxos, OTHER_ADDRESS, svc.maxSendable(utxos), coin(small));
+    expect(spentBy(plan.hex)).toEqual([coin(small), coin(large)]);
+    expect(plan.coin).toBe(coin(small));
+    // Still everything, in one output with no change.
+    expect(new radiantjs.Transaction(plan.hex).outputs.length).toBe(1);
+    expect(plan.amount + plan.fee).toBe(11n * RXD);
+    expect(plan.fee).toBeGreaterThanOrEqual(feeFloor(plan.hex));
+    expect(inputsVerify(plan.hex, utxos)).toBe(true);
+  });
+
+  it("finds the required coin when the server spelled its ID in capitals", () => {
+    const { svc, large, small } = funded();
+    const shouted = { ...small, txid: "AB".repeat(32), vout: 2 };
+    const recorded = `${"ab".repeat(32)}:2`;
+    const plan = svc.buildPayment([large, shouted], OTHER_ADDRESS, RXD / 2n, recorded);
+    expect(spentBy(plan.hex)).toEqual([recorded]);
+    expect(plan.coin).toBe(recorded);
+  });
+
+  it("pays the network's fee rate, however much the required coin has beyond the amount", () => {
+    const svc = makeWallet();
+    const large = utxoFor(svc.addresses[0], 10n * RXD);
+    // From a coin that needs another beside it for the fee to one that pays the
+    // fee alone; and, around the fee of a payment from one coin, in steps
+    // smaller than the smallest change a transaction keeps.
+    const wide = [0n, 1_000_000n, 2_000_000n, 2_460_000n, 3_000_000n, 3_859_999n, 3_860_000n, 5_000_000n];
+    const close = Array.from({ length: 21 }, (_, step) => 2_259_000n + BigInt(step) * 100n);
+    for (const beyond of [...wide, ...close]) {
+      const small = utxoFor(svc.addresses[0], RXD + beyond);
+      const plan = svc.buildPayment([large, small], OTHER_ADDRESS, RXD, coin(small));
+      expect(spentBy(plan.hex)[0]).toBe(coin(small));
+      expect(plan.fee, `with ${beyond} photons beyond the amount`).toBeGreaterThanOrEqual(
+        feeFloor(plan.hex),
+      );
+    }
   });
 });
 

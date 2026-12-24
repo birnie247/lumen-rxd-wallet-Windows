@@ -76,6 +76,8 @@ const result = (n: bigint) => ({
   history: [],
   tokens: [],
   perAddress: {},
+  listed: [],
+  listedConfirmed: [],
   walletAddresses: [],
 });
 

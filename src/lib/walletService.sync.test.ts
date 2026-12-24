@@ -230,6 +230,87 @@ describe("unconfirmed rows", () => {
   });
 });
 
+describe("the transactions the server listed", () => {
+  it("lists every transaction the server named, also one it could not read", async () => {
+    const svc = makeWallet();
+    quietServer(svc);
+    const address = svc.addresses[0].address;
+    // A payment to this wallet, which the server hands over, and one it only names.
+    const readable = svc.buildPayment([utxoFor(svc.addresses[0], 10n * RXD)], address, RXD);
+    const withheld = "aa".repeat(32);
+    vi.spyOn(svc.client, "getHistory").mockImplementation(async (key: string) =>
+      key === address
+        ? [
+            { tx_hash: readable.txid, height: 5 },
+            { tx_hash: withheld, height: 6 },
+          ]
+        : [],
+    );
+    vi.spyOn(svc.client, "getTransaction").mockImplementation(async (txid: string) => {
+      if (txid === readable.txid) return readable.hex;
+      throw new Error("not served");
+    });
+    const scan = await svc.scan();
+    expect(scan.history.map((h) => h.txid)).toEqual([readable.txid]);
+    expect([...scan.listed].sort()).toEqual([readable.txid, withheld].sort());
+  });
+
+  it("lists more transactions than the history shows", async () => {
+    const svc = makeWallet();
+    quietServer(svc);
+    const address = svc.addresses[0].address;
+    const ids = Array.from({ length: 201 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+    vi.spyOn(svc.client, "getHistory").mockImplementation(async (key: string) =>
+      key === address ? ids.map((tx_hash, i) => ({ tx_hash, height: i + 1 })) : [],
+    );
+    // Pretend each body is a payment to us so its row is kept.
+    vi.spyOn(svc as any, "parseTx").mockResolvedValue({
+      outputs: [{ satoshis: 5000, script: { toHex: () => p2pkhScript(address) } }],
+      inputs: [],
+    });
+    vi.spyOn(svc as any, "resolveTime").mockResolvedValue(1_700_000_000);
+    const scan = await svc.scan();
+    expect(scan.history).toHaveLength(200);
+    expect([...scan.listed].sort()).toEqual(ids);
+  });
+
+  it("names the listed transactions that are in a block, also beyond the rows it describes", async () => {
+    const svc = makeWallet();
+    quietServer(svc);
+    const address = svc.addresses[0].address;
+    // 201 transactions in blocks, and two that are in none yet (the second has an unconfirmed parent).
+    const inBlocks = Array.from({ length: 201 }, (_, i) => (i + 1).toString(16).padStart(64, "0"));
+    const waiting = ["e0".repeat(32), "e1".repeat(32)];
+    vi.spyOn(svc.client, "getHistory").mockImplementation(async (key: string) =>
+      key === address
+        ? [
+            ...inBlocks.map((tx_hash, i) => ({ tx_hash, height: i + 1 })),
+            { tx_hash: waiting[0], height: 0 },
+            { tx_hash: waiting[1], height: -1 },
+          ]
+        : [],
+    );
+    // Pretend each body is a payment to us so its row is kept.
+    const parseTx = vi.spyOn(svc as any, "parseTx").mockResolvedValue({
+      outputs: [{ satoshis: 5000, script: { toHex: () => p2pkhScript(address) } }],
+      inputs: [],
+    });
+    vi.spyOn(svc as any, "resolveTime").mockResolvedValue(1_700_000_000);
+    const scan = await svc.scan();
+    // The 200 rows are the two that wait and the 198 newest in blocks: three in blocks have no row.
+    expect(scan.history).toHaveLength(200);
+    expect(scan.history.filter((row) => row.height > 0)).toHaveLength(198);
+    expect(scan.listed).toHaveLength(203);
+    expect([...scan.listedConfirmed].sort()).toEqual(inBlocks);
+
+    // Nor does it take a row at all: now no body can be read.
+    parseTx.mockResolvedValue(null);
+    const unread = await svc.scan();
+    expect(unread.history).toEqual([]);
+    expect([...unread.listedConfirmed].sort()).toEqual(inBlocks);
+  });
+});
+
 describe("live updates", () => {
   function notify(svc: WalletService, hash: string) {
     (svc.client as any).onMessage(

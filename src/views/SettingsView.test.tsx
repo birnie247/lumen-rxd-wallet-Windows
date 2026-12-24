@@ -85,6 +85,14 @@ describe("Settings", () => {
     expect(screen.queryByText(/^default:/)).toBeNull();
   });
 
+  it("says in About which servers the wallet talks to", () => {
+    setApp();
+    render(<SettingsView />);
+    expect(screen.getByText(/Your recovery phrase is encrypted/).textContent).toContain(
+      "The wallet talks to ElectrumX servers, and to two name servers when it looks up a .rxd name; no keys ever leave the app.",
+    );
+  });
+
   it("turns name lookups off and on from the Names section", () => {
     const updateSettings = vi.fn();
     setApp({ updateSettings });

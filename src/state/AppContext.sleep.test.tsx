@@ -18,7 +18,17 @@ vi.mock("../lib/walletService", () => ({
     onConnection() {}
     async connect() {}
     async scan() {
-      return { confirmed: 5n, unconfirmed: 0n, utxos: [], history: [], tokens: [], perAddress: {}, walletAddresses: [] };
+      return {
+        confirmed: 5n,
+        unconfirmed: 0n,
+        utxos: [],
+        history: [],
+        tokens: [],
+        perAddress: {},
+        listed: [],
+        listedConfirmed: [],
+        walletAddresses: [],
+      };
     }
     async probeForUsedAddresses() {
       return null;
