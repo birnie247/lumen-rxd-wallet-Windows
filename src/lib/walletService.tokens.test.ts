@@ -12,11 +12,13 @@ import {
 import { tokenScriptHashesFor, type TokenHolding, type WalletService } from "./walletService";
 import { GENESIS } from "./network";
 import {
+  coin,
   inputsVerify,
   makeWallet,
   OTHER_ADDRESS,
   P2SH_ADDRESS,
   RXD,
+  spentBy,
   utxoFor,
 } from "../test/fixtures";
 
@@ -168,6 +170,69 @@ describe("transferring a token", () => {
     const [tokenInput, feeInput] = new radiantjs.Transaction(plan.hex).inputs;
     expect(tokenInput.prevTxId.toString("hex")).toBe(token.txid);
     expect(plan.coin).toBe(`${feeInput.prevTxId.toString("hex")}:${feeInput.outputIndex}`);
+  });
+
+  it("spells its coin's ID in lowercase when the server spelled it in capitals", () => {
+    const svc = makeWallet();
+    const token = holding(svc.addresses[0], "nft", 1000n);
+    const funding = [{ ...utxoFor(svc.addresses[0], RXD), txid: "AB".repeat(32), vout: 5 }];
+    const plan = svc.buildTokenTransfer(funding, token, OTHER_ADDRESS);
+    expect(plan.coin).toBe(`${"ab".repeat(32)}:5`);
+    // The same coin the signed transaction pays its fee with.
+    const feeInput = new radiantjs.Transaction(plan.hex).inputs[1];
+    expect(plan.coin).toBe(`${feeInput.prevTxId.toString("hex")}:${feeInput.outputIndex}`);
+  });
+
+  it("pays a transfer's fee with the required coin", () => {
+    const svc = makeWallet(1);
+    const token = holding(svc.addresses[0], "nft", 1000n);
+    const large = utxoFor(svc.addresses[0], 10n * RXD);
+    const small = { ...utxoFor(svc.addresses[1], RXD), vout: 5 };
+    const utxos = [large, small];
+    // Left to itself, the wallet pays the fee from the large coin.
+    expect(spentBy(svc.buildTokenTransfer(utxos, token, OTHER_ADDRESS).hex)).toEqual([
+      `${token.txid}:0`,
+      coin(large),
+    ]);
+
+    const plan = svc.buildTokenTransfer(utxos, token, OTHER_ADDRESS, coin(small));
+    expect(spentBy(plan.hex)).toEqual([`${token.txid}:0`, coin(small)]);
+    expect(plan.coin).toBe(coin(small));
+    expect(plan.fee).toBeGreaterThanOrEqual(BigInt(plan.hex.length / 2) * 10_000n);
+    // The token goes as before: whole, with its ref.
+    const [sent] = new radiantjs.Transaction(plan.hex).outputs;
+    expect(sent.script.toHex()).toBe(nftScript(OTHER_ADDRESS, REF));
+    expect(BigInt(sent.satoshis)).toBe(1000n);
+    const spent = [{ ...large, txid: token.txid, vout: 0, value: 1000n, script: token.script }, ...utxos];
+    expect(inputsVerify(plan.hex, spent)).toBe(true);
+  });
+
+  it("adds other coins to a transfer's fee when the required coin is too small", () => {
+    const svc = makeWallet(1);
+    const token = holding(svc.addresses[0], "ft", 21_000_000n);
+    const large = utxoFor(svc.addresses[0], 10n * RXD);
+    const tiny = utxoFor(svc.addresses[1], 1000n);
+    const utxos = [large, tiny];
+    const plan = svc.buildTokenTransfer(utxos, token, OTHER_ADDRESS, coin(tiny));
+    expect(spentBy(plan.hex)).toEqual([`${token.txid}:0`, coin(tiny), coin(large)]);
+    expect(plan.coin).toBe(coin(tiny));
+    expect(plan.fee).toBeGreaterThanOrEqual(BigInt(plan.hex.length / 2) * 10_000n);
+    const spent = [{ ...large, txid: token.txid, vout: 0, value: 21_000_000n, script: token.script }, ...utxos];
+    expect(inputsVerify(plan.hex, spent)).toBe(true);
+  });
+
+  it("refuses a transfer whose required coin is not in the wallet, or carries a token", () => {
+    const svc = makeWallet();
+    const token = holding(svc.addresses[0], "nft", 1000n);
+    const large = utxoFor(svc.addresses[0], 10n * RXD);
+    const small = utxoFor(svc.addresses[0], RXD);
+    const marked = { ...small, refs: [{ ref: "y", type: "single" }] };
+    // With no RXD at all, too: the coin is what stops it, not the empty wallet.
+    for (const utxos of [[large], [large, marked], []]) {
+      expect(() => svc.buildTokenTransfer(utxos, token, OTHER_ADDRESS, coin(small))).toThrow(
+        /^Internal error: the coin an earlier payment used is not spendable$/,
+      );
+    }
   });
 
   it("refuses a 3… (P2SH) destination, which would burn the token", () => {

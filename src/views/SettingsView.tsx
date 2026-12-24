@@ -193,8 +193,8 @@ export function SettingsView() {
         </div>
         <p className="mt-4 text-[11.5px] leading-relaxed text-faint">
           Your recovery phrase is encrypted with your password (PBKDF2 → AES-256-GCM) and
-          stored only on this Mac. The wallet talks to ElectrumX servers; no keys ever leave
-          the app.
+          stored only on this Mac. The wallet talks to ElectrumX servers, and to two name
+          servers when it looks up a .rxd name; no keys ever leave the app.
         </p>
       </section>
     </div>

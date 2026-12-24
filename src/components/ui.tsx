@@ -149,7 +149,7 @@ export function Field({
 }
 
 export const inputCls =
-  "w-full rounded-lg border border-line bg-panel px-3 py-2 text-[14px] text-text placeholder:text-faint outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/15";
+  "w-full rounded-lg border border-line bg-panel px-3 py-2 text-[14px] text-text placeholder:text-faint outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/15 disabled:opacity-60 disabled:cursor-not-allowed";
 
 /**
  * Password input with a show/hide toggle inside the field.
@@ -287,7 +287,7 @@ export function ErrorNote({ text, onDismiss }: { text: string; onDismiss?: () =>
   return (
     <div className="flex items-start gap-2 rounded-lg border border-bad/30 bg-bad/10 px-3 py-2 text-[13px] text-bad">
       <AlertIcon className="mt-0.5 shrink-0" />
-      <span className="flex-1 break-words">{text}</span>
+      <span className="min-w-0 flex-1 wrap-anywhere">{text}</span>
       {onDismiss && (
         <button onClick={onDismiss} className="opacity-70 hover:opacity-100" aria-label="Dismiss">
           <XIcon size={14} />
