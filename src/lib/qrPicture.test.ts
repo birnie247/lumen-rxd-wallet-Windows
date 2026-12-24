@@ -1,11 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import encodeQR from "qr";
 import {
+  browserTools,
   decodePixels,
   HEADER_BYTES,
   MAX_FILE_BYTES,
   pictureKind,
   pixelSize,
+  READ_DEADLINE_MS,
   readQrFromImage,
   type PictureTools,
   type Pixels,
@@ -361,6 +363,7 @@ describe("readQrFromImage", () => {
     return {
       size: vi.fn<PictureTools["size"]>(async () => ({ width, height })),
       pixels: vi.fn<PictureTools["pixels"]>(async (_blob, maxSide) => at(maxSide)),
+      decode: vi.fn<PictureTools["decode"]>(async (pixels) => decodePixels(pixels)),
     };
   }
   const sidesAsked = (tools: ReturnType<typeof toolsFor>) =>
@@ -526,5 +529,170 @@ describe("readQrFromImage", () => {
       slice: () => ({ arrayBuffer: () => Promise.reject(new Error("gone")) }),
     } as unknown as Blob;
     expect(await readQrFromImage(gone, toolsFor(100, 100, () => code))).toEqual(unopened);
+  });
+
+  it("asks the decoder for each size through the tools, and stops at the first answer", async () => {
+    // One pixel each: only the decoder's word can make a code of them.
+    const dot = (side: number): Pixels => ({ width: side, height: 1, data: new Uint8ClampedArray(4) });
+    const tools = toolsFor(6000, 4000, dot);
+    tools.decode.mockImplementation(async ({ width }) => (width === 1600 ? "alice.rxd" : null));
+    expect(await readQrFromImage(png(6000, 4000), tools)).toEqual({ ok: true, text: "alice.rxd" });
+    expect(tools.decode.mock.calls.map(([pixels]) => pixels.width)).toEqual([4096, 1600]);
+  });
+
+  describe("the deadline", () => {
+    const tooLong = { ok: false, reason: "That picture took too long to read." };
+    const never = () => new Promise<never>(() => {});
+
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    /** Starts a read. Its file answers at once, so that only the tools take time. */
+    function start(tools: PictureTools, bytes: () => Promise<unknown> = async () => pngHeader(6000, 4000)) {
+      const file = { size: 100, slice: () => ({ arrayBuffer: bytes }) } as unknown as Blob;
+      const answered = vi.fn();
+      void readQrFromImage(file, tools).then(answered);
+      return answered;
+    }
+    const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+    it("says so when the picture takes too long to read", async () => {
+      const tools = toolsFor(6000, 4000, () => nothing);
+      tools.decode.mockImplementation(never);
+      const answered = start(tools);
+      await wait(READ_DEADLINE_MS - 1);
+      expect(answered).not.toHaveBeenCalled();
+      const [, signal] = tools.decode.mock.calls[0];
+      expect(signal.aborted).toBe(false);
+      await wait(1);
+      expect(answered.mock.calls).toEqual([[tooLong]]);
+      expect(signal.aborted).toBe(true);
+    });
+
+    it("gives up at the deadline when the file's bytes never come", async () => {
+      const answered = start(toolsFor(6000, 4000, () => code), never);
+      await wait(READ_DEADLINE_MS);
+      expect(answered.mock.calls).toEqual([[tooLong]]);
+    });
+
+    it("gives up at the deadline when the picture's size never comes", async () => {
+      const tools = toolsFor(6000, 4000, () => code);
+      let answer!: (size: { width: number; height: number }) => void;
+      tools.size.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const answered = start(tools);
+      await wait(READ_DEADLINE_MS);
+      expect(answered.mock.calls).toEqual([[tooLong]]);
+      // Its late answer starts nothing.
+      answer({ width: 6000, height: 4000 });
+      await wait(0);
+      expect(tools.pixels).not.toHaveBeenCalled();
+    });
+
+    it("gives up at the deadline when its pixels never come", async () => {
+      const tools = toolsFor(6000, 4000, () => code);
+      let answer!: (pixels: Pixels) => void;
+      tools.pixels.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+      const answered = start(tools);
+      await wait(READ_DEADLINE_MS);
+      expect(answered.mock.calls).toEqual([[tooLong]]);
+      answer(code);
+      await wait(0);
+      expect(tools.decode).not.toHaveBeenCalled();
+    });
+
+    it("counts the deadline from the start of the read, not per size", async () => {
+      const tools = toolsFor(6000, 4000, () => nothing);
+      const third = Math.ceil(READ_DEADLINE_MS / 3) + 1;
+      tools.decode.mockImplementation(() => new Promise((resolve) => setTimeout(resolve, third, null)));
+      const answered = start(tools);
+      await wait(READ_DEADLINE_MS - 1);
+      expect(tools.decode).toHaveBeenCalledTimes(3);
+      expect(answered).not.toHaveBeenCalled();
+      await wait(1);
+      expect(answered.mock.calls).toEqual([[tooLong]]);
+    });
+
+    it.each([
+      ["with more sizes to try", 6000, 4000],
+      ["at the last size", 300, 200],
+    ])("asks for nothing more once the deadline has stopped the decoder, %s", async (_, width, height) => {
+      const tools = toolsFor(width, height, () => nothing);
+      // As the real decoder does: null when it is stopped.
+      tools.decode.mockImplementation(
+        (_pixels, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve(null)))
+      );
+      const answered = start(tools, async () => pngHeader(width, height));
+      await wait(READ_DEADLINE_MS);
+      expect(answered.mock.calls).toEqual([[tooLong]]);
+      expect(tools.pixels).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves no timer behind when the picture is read in time", async () => {
+      const answered = start(toolsFor(6000, 4000, () => code));
+      await wait(0);
+      expect(answered.mock.calls).toEqual([[{ ok: true, text: OTHER_ADDRESS }]]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+});
+
+describe("browserTools.decode", () => {
+  /** Stands in for the browser's Worker: a test answers for it. */
+  class StandInWorker {
+    static started: StandInWorker[] = [];
+    onmessage: ((event: { data: { text: string | null } }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    postMessage = vi.fn();
+    terminate = vi.fn();
+    constructor(readonly url: URL, readonly options: WorkerOptions) {
+      StandInWorker.started.push(this);
+    }
+  }
+  const pixels = noise(10, 10);
+
+  beforeEach(() => {
+    StandInWorker.started = [];
+    vi.stubGlobal("Worker", StandInWorker);
+  });
+  afterEach(() => void vi.unstubAllGlobals());
+
+  it("hands the pixels over to a worker, and ends the worker when it has answered", async () => {
+    const decoding = browserTools.decode(pixels, new AbortController().signal);
+    const [worker] = StandInWorker.started;
+    expect(worker.url.href).toMatch(/\/qrWorker\.ts$/);
+    expect(worker.options).toEqual({ type: "module" });
+    expect(worker.postMessage.mock.calls).toEqual([[pixels, [pixels.data.buffer]]]);
+    expect(worker.terminate).not.toHaveBeenCalled();
+    worker.onmessage!({ data: { text: "alice.rxd" } });
+    expect(await decoding).toBe("alice.rxd");
+    expect(worker.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends the worker and finds nothing when the read is stopped", async () => {
+    const read = new AbortController();
+    const decoding = browserTools.decode(pixels, read.signal);
+    read.abort();
+    expect(StandInWorker.started[0].terminate).toHaveBeenCalledTimes(1);
+    expect(await decoding).toBeNull();
+  });
+
+  it("starts no worker for a read that is already stopped", async () => {
+    expect(await browserTools.decode(pixels, AbortSignal.abort())).toBeNull();
+    expect(StandInWorker.started).toEqual([]);
+  });
+
+  it("finds nothing when the worker fails", async () => {
+    const decoding = browserTools.decode(pixels, new AbortController().signal);
+    const [worker] = StandInWorker.started;
+    worker.onerror!();
+    expect(await decoding).toBeNull();
+    expect(worker.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it("finds nothing when no worker can be started", async () => {
+    vi.stubGlobal("Worker", function () {
+      throw new Error("refused");
+    });
+    expect(await browserTools.decode(pixels, new AbortController().signal)).toBeNull();
   });
 });

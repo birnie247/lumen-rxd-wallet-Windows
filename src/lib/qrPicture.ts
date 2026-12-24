@@ -10,6 +10,8 @@ export const HEADER_BYTES = 1024 * 1024;
 export const MAX_SIDE = 4096;
 /** Sizes tried after the first: a code that fills a large picture can read better scaled down. */
 const SMALLER_SIDES = [1600, 800];
+/** A read that takes longer is stopped: a crafted picture can keep the decoder busy for minutes. */
+export const READ_DEADLINE_MS = 8_000;
 
 /** RGBA pixels, as a canvas gives them. */
 export interface Pixels {
@@ -143,9 +145,14 @@ export interface PictureTools {
   size(blob: Blob): Promise<{ width: number; height: number }>;
   /** The picture's pixels, scaled down so that its longer side is at most `maxSide`. Never scaled up. */
   pixels(blob: Blob, maxSide: number): Promise<Pixels>;
+  /** The text of the QR code in these pixels, or null when there is none, or once the signal aborts. Takes the pixels' buffer. */
+  decode(pixels: Pixels, signal: AbortSignal): Promise<string | null>;
 }
 
-/** The real tools: an image element on a blob address for the size, createImageBitmap and a canvas for the pixels. */
+/**
+ * The real tools: an image element on a blob address for the size, createImageBitmap and a canvas for
+ * the pixels, and a worker for the decoder, which would freeze the window and can be stopped there.
+ */
 export const browserTools: PictureTools = {
   async size(blob) {
     const url = URL.createObjectURL(blob);
@@ -181,6 +188,28 @@ export const browserTools: PictureTools = {
       bitmap.close();
     }
   },
+
+  decode(pixels, signal) {
+    return new Promise((resolve) => {
+      if (signal.aborted) return resolve(null);
+      let worker: Worker;
+      try {
+        worker = new Worker(new URL("./qrWorker.ts", import.meta.url), { type: "module" });
+      } catch {
+        return resolve(null);
+      }
+      const finish = (text: string | null) => {
+        worker.terminate();
+        signal.removeEventListener("abort", stop);
+        resolve(text);
+      };
+      const stop = () => finish(null);
+      signal.addEventListener("abort", stop);
+      worker.onmessage = (e: MessageEvent<{ text: string | null }>) => finish(e.data.text);
+      worker.onerror = stop;
+      worker.postMessage(pixels, [pixels.data.buffer]);
+    });
+  },
 };
 
 /** What a picture turned out to say, or a sentence for the user. */
@@ -188,14 +217,33 @@ export type QrRead = { ok: true; text: string } | { ok: false; reason: string };
 
 const refuse = (reason: string): QrRead => ({ ok: false, reason });
 
-/** Reads the QR code in a picture. Never rejects. */
+/** Reads the QR code in a picture, within READ_DEADLINE_MS. Never rejects. */
 export async function readQrFromImage(
   blob: Blob,
   tools: PictureTools = browserTools
 ): Promise<QrRead> {
+  const read = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<QrRead>((resolve) => {
+    timer = setTimeout(() => {
+      // The answer first: what the abort ends may answer too.
+      resolve(refuse("That picture took too long to read."));
+      read.abort();
+    }, READ_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([readPicture(blob, tools, read.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The read itself. Never rejects. Starts nothing more once the signal has aborted: its answer is not used then. */
+async function readPicture(blob: Blob, tools: PictureTools, signal: AbortSignal): Promise<QrRead> {
   if (blob.size > MAX_FILE_BYTES) return refuse("That picture is too large.");
   try {
     const header = new Uint8Array(await blob.slice(0, HEADER_BYTES).arrayBuffer());
+    signal.throwIfAborted();
     const kind = pictureKind(header);
     if (!kind) return refuse("That is not a picture this wallet can read.");
 
@@ -204,12 +252,16 @@ export async function readQrFromImage(
     if (!size) return refuse("That picture could not be opened.");
     if (size.width * size.height > MAX_PIXELS) return refuse("That picture is too large.");
     const shown = await tools.size(blob);
+    signal.throwIfAborted();
     if (shown.width * shown.height > MAX_PIXELS) return refuse("That picture is too large.");
 
     // Its own size first: a small code in a large screenshot is lost when scaled down.
     const first = Math.min(Math.max(size.width, size.height), MAX_SIDE);
     for (const side of [first, ...SMALLER_SIDES.filter((smaller) => smaller < first)]) {
-      const text = decodePixels(await tools.pixels(blob, side));
+      const pixels = await tools.pixels(blob, side);
+      signal.throwIfAborted();
+      const text = await tools.decode(pixels, signal);
+      signal.throwIfAborted();
       if (text !== null) return { ok: true, text };
     }
   } catch {
