@@ -857,7 +857,19 @@ describe("asking the second operator", () => {
     expect(fresh()).toEqual([true, false]);
   });
 
-  it("leaves a held check to the row that asked for it when a block comes with no reason of its own", async () => {
+  it("a block in the quiet time starts a row's check for a row left above the tip", async () => {
+    await unlocked(row(1, BASE + 6));
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    await pass(BASE + 5);
+    expect(held()).toBe(false);
+    // Two minutes after a check that ended verified: the block alone does not make the wallet ask afresh.
+    await wait(MINUTE);
+    await newBlock();
+    expect(fresh()).toEqual([true, false, false]);
+  });
+
+  it("a block with no reason of its own leaves a held check to its row", async () => {
     const api = await unlocked(row(1, 0));
     await pass(BASE + 5);
     await liveUpdate(row(1, BASE + 1));

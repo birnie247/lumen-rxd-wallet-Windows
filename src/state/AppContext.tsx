@@ -389,17 +389,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /**
    * The server announced a block: check again, unless a check ended verified a
-   * short while ago. In that time only a row without a result is a reason to
-   * check, and a check that is held already stays its row's: this block would
-   * only make it ask the second operator again.
+   * short while ago. In that quiet time only a row without a result is a reason
+   * to check, and the check is then the row's, not the block's: the block alone
+   * never makes the wallet ask the second operator afresh, at a moment when a
+   * wallet with no payment waiting would stay silent.
    */
   const onNewBlock = useCallback(() => {
     // A row that was left above the checked tip may be in this block.
     leftAboveRef.current = false;
     if (checkSeqRef.current === 0 || checkRunningRef.current) return;
-    if (verifiedAtRef.current !== null && (rowsWithoutResult().length === 0 || heldCheckRef.current)) {
+    if (verifiedAtRef.current !== null) {
       const since = Date.now() - verifiedAtRef.current;
-      if (since >= 0 && since <= CHECK_EVERY_MS) return; // negative: the clock was set back
+      // A negative time: the clock was set back.
+      if (since >= 0 && since <= CHECK_EVERY_MS) {
+        // One that is held already for a row stays as it is.
+        if (rowsWithoutResult().length > 0 && !heldCheckRef.current) void startCheck("row");
+        return;
+      }
     }
     void startCheck("block");
   }, [rowsWithoutResult, startCheck]);
