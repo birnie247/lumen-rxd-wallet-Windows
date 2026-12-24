@@ -1,5 +1,6 @@
 /** Shared UI primitives: buttons, fields, modal, icons, copy-to-clipboard. */
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import radiantMarkUrl from "../assets/radiant-mark.png";
 
 // ---- Icons (inline, 1.7px stroke, currentColor) -----------------------------
@@ -210,6 +211,72 @@ export function PasswordField({
   );
 }
 
+/** What Tab stops on in a dialog. */
+const TAB_STOPS = "a[href], button, input, select, textarea, [tabindex]";
+const NOT_A_STOP = ':disabled, [hidden], [tabindex="-1"]';
+
+/**
+ * Tab in a dialog: from the last control it goes round to the first, and
+ * Shift+Tab from the first to the last, so the focus cannot leave. Between
+ * two controls the browser moves it.
+ */
+function wrapTab(e: KeyboardEvent, dialog: HTMLElement) {
+  const stops = Array.from(dialog.querySelectorAll<HTMLElement>(TAB_STOPS)).filter((el) => !el.matches(NOT_A_STOP));
+  const end = e.shiftKey ? stops[0] : stops[stops.length - 1];
+  const otherEnd = (e.shiftKey ? stops[stops.length - 1] : stops[0]) ?? dialog;
+  const active = document.activeElement;
+  // From the dialog itself, or from nothing in it, Tab starts at an end too.
+  if (active === end || active === dialog || !dialog.contains(active)) {
+    e.preventDefault();
+    otherEnd.focus();
+  }
+}
+
+/** The newest open dialog, which is the one on top. `closing` is a dialog on its way out. */
+function topDialog(closing?: Element): Element | undefined {
+  const open = Array.from(document.querySelectorAll("[data-dialog]")).filter((layer) => layer !== closing);
+  return open[open.length - 1];
+}
+
+/**
+ * Makes the whole page inert except the dialog on top: nothing else can be
+ * focused, clicked or read by a screen reader.
+ */
+function holdPage(closing?: Element) {
+  const top = topDialog(closing);
+  for (const el of document.body.children) el.toggleAttribute("inert", top !== undefined && el !== top);
+}
+
+/** The control that last took the focus. */
+let lastFocused: Element | null = null;
+document.addEventListener("focusin", (e) => {
+  lastFocused = e.target as Element;
+});
+
+/** What a dialog that opens now gives the focus back to when it closes. */
+function focusedBefore(): Element | null {
+  const active = document.activeElement;
+  if (active !== document.body) return active;
+  // Nothing has the focus. A button that was switched off while its dialog
+  // was prepared ("Review & send") has lost it by now, and gets it back. A
+  // field that merely had it some time before does not.
+  return lastFocused?.matches(":disabled") ? lastFocused : null;
+}
+
+/** Gives the focus back to the control that had it before a dialog opened. */
+function returnFocus(to: HTMLElement) {
+  to.focus();
+  // Enter may still be down from the button that closed the dialog: held on,
+  // it would press this one too, and open the dialog again.
+  const ignore = (e: KeyboardEvent) => {
+    if (e.key === "Enter" && e.repeat) e.preventDefault();
+  };
+  const stop = () => to.removeEventListener("keydown", ignore);
+  to.addEventListener("keydown", ignore);
+  to.addEventListener("keyup", stop, { once: true });
+  to.addEventListener("blur", stop, { once: true });
+}
+
 /**
  * Dialog. While `busy` (a payment or other action is running) it cannot be
  * dismissed: closing it would hide an action that still completes, and a
@@ -231,27 +298,76 @@ export function Modal({
   const close = () => {
     if (!busy) onClose();
   };
+  const titleId = useId();
+  const layer = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const [opener] = useState(focusedBefore);
+  // Under another dialog, this one leaves the keys and the focus to it.
+  const onTop = () => topDialog() === layer.current;
+  // The page lets go as the dialog leaves, before React focuses a field of
+  // the screen that follows (the unlock screen, when the wallet locks).
+  useLayoutEffect(() => {
+    const self = layer.current!;
+    holdPage();
+    return () => holdPage(self);
+  }, []);
   useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
+    const h = (e: KeyboardEvent) => {
+      if (!onTop()) return;
+      if (e.key === "Escape" && !busy) onClose();
+      if (e.key === "Tab") wrapTab(e, panel.current!);
+    };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [onClose, busy]);
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6" onMouseDown={close}>
+  // The focus is in the dialog from the moment it opens: on the field it
+  // focuses itself, else on the dialog. It comes back to the dialog when the
+  // control that had it goes away.
+  useLayoutEffect(() => {
+    if (onTop() && !panel.current!.contains(document.activeElement)) panel.current!.focus();
+  });
+  // Closing gives the focus back to what had it before the dialog opened,
+  // unless something else has taken it. Once the page is drawn again: the
+  // button that opened the dialog may have been off until then.
+  useEffect(
+    () => () => {
+      if (document.activeElement === document.body && opener instanceof HTMLElement) returnFocus(opener);
+    },
+    [opener],
+  );
+  // At the end of the page, outside everything that is made inert.
+  return createPortal(
+    <div
+      ref={layer}
+      data-dialog
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6"
+      onMouseDown={(e) => {
+        // Or the browser takes the focus away: out of a dialog that stays
+        // open, or from the button it has just gone back to.
+        e.preventDefault();
+        close();
+      }}
+    >
       <div
-        className="max-h-[85vh] w-full overflow-y-auto rounded-2xl border border-line bg-card p-6 shadow-2xl"
+        ref={panel}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="max-h-[85vh] w-full overflow-y-auto rounded-2xl border border-line bg-card p-6 shadow-2xl outline-none"
         style={{ maxWidth: width }}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-[15px] font-semibold">{title}</h3>
+          <h3 id={titleId} className="text-[15px] font-semibold">{title}</h3>
           <button onClick={close} disabled={busy} className="rounded-md p-1 text-muted hover:bg-card2 hover:text-text disabled:opacity-40" aria-label="Close">
             <XIcon />
           </button>
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
