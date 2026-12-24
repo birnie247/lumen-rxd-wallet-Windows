@@ -41,6 +41,11 @@ vi.mock("../lib/walletService", () => ({
     }
     async subscribe() {}
     dispose() {}
+    checkChain = () => new Promise(() => {});
+    async proveRows() {
+      return new Map();
+    }
+    async watchBlocks() {}
     maxSendable() {
       return 0n;
     }

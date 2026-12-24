@@ -12,7 +12,15 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
-vi.mock("../lib/walletService", () => ({ WalletService: class {} }));
+vi.mock("../lib/walletService", () => ({
+  WalletService: class {
+    checkChain = () => new Promise(() => {});
+    async proveRows() {
+      return new Map();
+    }
+    async watchBlocks() {}
+  },
+}));
 
 import { AppProvider, useApp } from "./AppContext";
 

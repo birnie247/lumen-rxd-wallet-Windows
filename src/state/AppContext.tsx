@@ -34,6 +34,8 @@ import {
 } from "../lib/store";
 import { resolveEndpoint } from "../lib/servers";
 import { clampReceiveIndex, MAX_RECEIVE_INDEX } from "../lib/settings";
+import { applySpv, MAX_TIP_DRIFT, proofCandidates, type ChainResult, type SpvSnapshot } from "../lib/spv";
+import { lineState, type LineState } from "../lib/lineState";
 
 /**
  * The txid of a payment whose broadcast failed. It may still have gone out,
@@ -49,6 +51,7 @@ import {
 } from "../lib/passwordWait";
 import {
   WalletService,
+  type HistoryItem,
   type PaymentPlan,
   type ScanResult,
   type TokenHolding,
@@ -57,6 +60,9 @@ import {
 
 /** At most one notification in this time, however many payments arrive. */
 const ANNOUNCE_EVERY_MS = 60_000;
+
+/** A new block starts no check within this time of one that ended verified. */
+const CHECK_EVERY_MS = 5 * 60_000;
 
 type UnlockStage = "searching" | "widened" | "settled";
 
@@ -108,6 +114,12 @@ interface AppApi {
   arrivalPending: boolean;
   /** The balance card has shown it. */
   arrivalShown: () => void;
+  /** The last chain check that finished in this session; null until one has. Never saved. */
+  chain: ChainResult | null;
+  /** How many payments that check tried to prove, and how many it proved; null unless its chain passed. */
+  proofs: { checked: number; proven: number } | null;
+  /** What the line in the balance card says; null on testnet, where nothing is checked. */
+  line: LineState | null;
 }
 
 /** A payment stopped before it was broadcast: nothing was sent. */
@@ -135,6 +147,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [online, setOnline] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [arrivalPending, setArrivalPending] = useState(false);
+  const [chain, setChain] = useState<ChainResult | null>(null);
+  const [proofs, setProofs] = useState<AppApi["proofs"]>(null);
+  /** Whether the last scan to settle failed. */
+  const [scanFailed, setScanFailed] = useState(false);
 
   const serviceRef = useRef<WalletService | null>(null);
   const mnemonicRef = useRef<string | null>(null);
@@ -162,6 +178,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const unlockStageRef = useRef<UnlockStage>("searching");
   /** When the last notification was raised. A lock does not reset it. */
   const announcedAtRef = useRef(-Infinity);
+  /** Whether this session's service is on mainnet: nothing is checked anywhere else. */
+  const checksChainRef = useRef(false);
+  /** The rows on screen, for a check that cannot wait for a render. */
+  const rowsRef = useRef<HistoryItem[]>([]);
+  /** What the last check proved; null until one has ended, and when its chain failed. */
+  const snapshotRef = useRef<SpvSnapshot | null>(null);
+  /** The number of the newest check asked for in this session; 0 before the first. */
+  const checkSeqRef = useRef(0);
+  const checkRunningRef = useRef(false);
+  /** When the last check ended, if it ended verified. */
+  const verifiedAtRef = useRef<number | null>(null);
 
   const clearError = useCallback(() => setError(null), []);
   const arrivalShown = useCallback(() => setArrivalPending(false), []);
@@ -231,7 +258,68 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [announce],
   );
 
-  const doRescan = useCallback(async () => {
+  /** Whether a row on screen that a check would prove has no result at its height. */
+  const proofMissing = useCallback(
+    () =>
+      proofCandidates(rowsRef.current).some(
+        (row) => snapshotRef.current?.proofs.get(row.txid)?.height !== row.height,
+      ),
+    [],
+  );
+
+  /**
+   * Check the chain and prove the newest rows, beside everything else: nothing
+   * waits for it. The service must never run two checks at once, so asking for
+   * one while another runs only makes that one out of date: nothing of it is
+   * used, and the new one starts when it ends.
+   */
+  const startCheck = useCallback(async () => {
+    const svc = serviceRef.current;
+    if (!svc || !checksChainRef.current) return;
+    checkSeqRef.current += 1;
+    if (checkRunningRef.current) return;
+    checkRunningRef.current = true;
+    const session = sessionRef.current;
+    for (;;) {
+      const seq = checkSeqRef.current;
+      const result = await svc.checkChain();
+      // The session is over: what is in the refs belongs to the next one.
+      if (session !== sessionRef.current) return;
+      if (seq !== checkSeqRef.current) continue;
+      let snapshot: SpvSnapshot | null = null;
+      if (result.ok) {
+        const found = await svc.proveRows(rowsRef.current, result);
+        if (session !== sessionRef.current) return;
+        if (seq !== checkSeqRef.current) continue;
+        snapshot = { tip: result.tip, proofs: found };
+      }
+      const checked = snapshot?.proofs.size ?? 0;
+      const proven = [...(snapshot?.proofs.values() ?? [])].filter((p) => p.verified).length;
+      const rows = applySpv(rowsRef.current, snapshot);
+      snapshotRef.current = snapshot;
+      rowsRef.current = rows;
+      verifiedAtRef.current = snapshot && proven === checked ? Date.now() : null;
+      setChain(result);
+      setProofs(snapshot && { checked, proven });
+      setScan((shown) => shown && { ...shown, history: rows });
+      // A row that came or moved while the proofs were fetched has none yet.
+      if (!snapshot || !proofMissing()) break;
+    }
+    checkRunningRef.current = false;
+  }, [proofMissing]);
+
+  /** The server announced a block: check again, unless a check ended verified a short while ago. */
+  const onNewBlock = useCallback(() => {
+    if (checkSeqRef.current === 0 || checkRunningRef.current) return;
+    if (verifiedAtRef.current !== null) {
+      const since = Date.now() - verifiedAtRef.current;
+      if (since >= 0 && since <= CHECK_EVERY_MS) return; // negative: the clock was set back
+    }
+    void startCheck();
+  }, [startCheck]);
+
+  /** Scan, and show the result. `wantsCheck`: check the chain after it, whatever it brings (Refresh). */
+  const doRescan = useCallback(async (wantsCheck = false) => {
     const svc = serviceRef.current;
     if (!svc) return;
     const session = sessionRef.current;
@@ -241,20 +329,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const startedAt = unlockStageRef.current;
     // An older scan that finishes last must not replace a newer one's result.
     const current = () => session === sessionRef.current && seq === scanSeqRef.current;
+    let checkDue = wantsCheck;
     setScanning(true);
     try {
       const result = await svc.scan();
       if (current()) {
-        setScan(result);
+        const rows = applySpv(result.history, snapshotRef.current);
+        rowsRef.current = rows;
+        setScan({ ...result, history: rows });
+        setScanFailed(false);
         noteArrivals(result, startedAt);
+        // The session's first check, or a row that the last one did not prove.
+        if (
+          checkSeqRef.current === 0 ||
+          (!checkRunningRef.current && snapshotRef.current && proofMissing())
+        ) {
+          checkDue = true;
+        }
       }
     } catch (e) {
       // The previous scan stays on screen: a failed refresh is not an empty wallet.
-      if (current()) setError(`Couldn't refresh: ${friendly(e)}`);
+      if (current()) {
+        setError(`Couldn't refresh: ${friendly(e)}`);
+        setScanFailed(true);
+      }
     } finally {
       if (current()) setScanning(false);
     }
-  }, [noteArrivals]);
+    if (checkDue && session === sessionRef.current) void startCheck();
+  }, [noteArrivals, proofMissing, startCheck]);
 
   const teardown = useCallback(() => {
     sessionRef.current += 1;
@@ -265,6 +368,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     seenRef.current = null;
     unlockStageRef.current = "searching";
     setArrivalPending(false);
+    checksChainRef.current = false;
+    rowsRef.current = [];
+    snapshotRef.current = null;
+    checkSeqRef.current = 0;
+    checkRunningRef.current = false;
+    verifiedAtRef.current = null;
+    setChain(null);
+    setProofs(null);
+    setScanFailed(false);
     setScan(null);
     setOnline(false);
     setScanning(false);
@@ -279,6 +391,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       coinTypeRef.current = coinType;
       const svc = buildService(mnemonic, coinType, s);
       serviceRef.current = svc;
+      checksChainRef.current = s.network === "mainnet";
       svc.onConnection(setOnline);
       setPhase("ready");
       try {
@@ -327,8 +440,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         .catch(() => {
           /* live updates are best-effort; Refresh still works */
         });
+      if (checksChainRef.current) {
+        void svc.watchBlocks(() => {
+          if (!stale()) onNewBlock();
+        });
+      }
     },
-    [buildService, doRescan, teardown],
+    [buildService, doRescan, onNewBlock, teardown],
   );
   // ---- actions ------------------------------------------------------------
   const createWallet = useCallback(
@@ -452,7 +570,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const refresh = useCallback(async () => {
-    await doRescan();
+    await doRescan(true);
   }, [doRescan]);
 
   const newAddress = useCallback(async () => {
@@ -583,6 +701,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => void listening.then((stop) => stop());
   }, [lock]);
 
+  const line = useMemo(
+    () =>
+      settings.network === "mainnet"
+        ? lineState({
+            spv: chain,
+            spvProofs: proofs,
+            tipDrift: null,
+            maxTipDrift: MAX_TIP_DRIFT,
+            refreshError: scanFailed ? "the last refresh failed" : "",
+            reloadMissed: false,
+            historyMissing: false,
+          })
+        : null,
+    [settings.network, chain, proofs, scanFailed],
+  );
+
   const api = useMemo<AppApi>(
     () => ({
       phase,
@@ -619,6 +753,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       passwordWaitMs,
       arrivalPending,
       arrivalShown,
+      chain,
+      proofs,
+      line,
     }),
     [
       phase,
@@ -642,6 +779,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       revealMnemonic,
       arrivalPending,
       arrivalShown,
+      chain,
+      proofs,
+      line,
     ],
   );
 
