@@ -39,6 +39,9 @@ function setNames(ownNames: OwnName[]) {
     checkOwnNames,
     arrivalPending: false,
     arrivalShown: vi.fn(),
+    chain: null,
+    proofs: null,
+    line: { kind: "checking" },
   };
 }
 

@@ -46,6 +46,9 @@ function setApp(arrivalPending: boolean) {
     checkOwnNames,
     arrivalPending,
     arrivalShown,
+    chain: null,
+    proofs: null,
+    line: { kind: "checking" },
   };
 }
 
@@ -64,6 +67,11 @@ const pulsing = () => card().classList.contains("arrival-pulse");
 /** The window gains or loses the focus. */
 const focusChanges = (focused: boolean) =>
   act(async () => attention.onWindowFocus.mock.calls[0][0](focused));
+
+it("says in the balance card how far the chain is checked", async () => {
+  await show(false);
+  expect(card().textContent).toContain("Checking the chain…");
+});
 
 describe("The pulse on the balance card", () => {
   it("pulses the balance card once and says it was shown", async () => {

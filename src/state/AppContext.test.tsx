@@ -52,6 +52,11 @@ vi.mock("../lib/walletService", () => ({
     scan() {
       return new Promise((resolve) => this.scans.push({ resolve }));
     }
+    checkChain = () => new Promise(() => {});
+    async proveRows() {
+      return new Map();
+    }
+    async watchBlocks() {}
     maxSendable() {
       return 0n;
     }
@@ -125,7 +130,7 @@ describe("locking during work", () => {
     const api = await mount();
     await act(async () => {
       const unlocking = api.current.unlock("pw");
-      await waitFor(() => expect(services[0]?.scans.length).toBe(1));
+      await vi.waitFor(() => expect(services[0]?.scans.length).toBe(1));
       services[0].scans[0].resolve(result(1n));
       await unlocking;
     });
@@ -163,7 +168,7 @@ describe("locking during work", () => {
     const api = await mount();
     await act(async () => {
       const unlocking = api.current.unlock("pw");
-      await waitFor(() => expect(services[0]?.scans.length).toBe(1));
+      await vi.waitFor(() => expect(services[0]?.scans.length).toBe(1));
       services[0].scans[0].resolve(result(1n));
       await unlocking;
     });
@@ -198,7 +203,7 @@ describe("the server an unlocked wallet connects to", () => {
     await act(() => api.current.updateSettings({ network, customEndpoint }));
     await act(async () => {
       const unlocking = api.current.unlock("pw");
-      await waitFor(() => expect(services[0]?.scans.length).toBe(1));
+      await vi.waitFor(() => expect(services[0]?.scans.length).toBe(1));
       services[0].scans[0].resolve(result(1n));
       await unlocking;
     });

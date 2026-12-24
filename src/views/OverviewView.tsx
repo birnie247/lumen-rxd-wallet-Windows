@@ -13,6 +13,7 @@ import {
 import { SendPanel } from "./SendPanel";
 import { QrModal } from "./QrModal";
 import { HistoryRow } from "./HistoryView";
+import { ChainLine } from "./ChainProof";
 
 /**
  * One pulse of the balance card for whatever has arrived, held until the card
@@ -93,6 +94,7 @@ export function OverviewView({ onOpenAddresses }: { onOpenAddresses: () => void 
             </span>
             <span className="text-[15px] font-medium text-accent">RXD</span>
           </div>
+          <ChainLine />
           {scan.unconfirmed !== 0n && (
             <div className="mt-2 text-[12.5px] text-muted">
               <span className={scan.unconfirmed > 0n ? "text-good" : "text-bad"}>

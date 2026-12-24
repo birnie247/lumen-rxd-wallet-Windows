@@ -53,6 +53,7 @@ uploads your seed, and the webview is locked down with a strict CSP.
   (see [Implementation notes](#implementation-notes))
 - Glyph **FT/NFT discovery** and token transfers, reviewed before they are sent
 - A pulse on the balance when a payment arrives, and, if you turn it on, a notification that says only "New activity in your wallet".
+- Checks for itself that its server's chain is the real one: block headers with proof of work from a block pinned in the build, a proof for each of your newest payments, and a second operator's word on the chain tip.
 - Deep links to [rxdexplorer.com](https://rxdexplorer.com) for every
   transaction and address
 
@@ -120,7 +121,7 @@ granted *System Settings → Privacy & Security → Automation → Finder*, the
 
 Tauri cannot cross-compile to Windows from macOS. Use either
 - the bundled GitHub Actions workflow (`.github/workflows/build.yml`), which
-  builds Windows + macOS on every push to `main` / `v*` tag, or
+  builds Windows + macOS on every `v*` tag and when it is run by hand, or
 - a Windows machine: see **[BUILDING-WINDOWS.md](./BUILDING-WINDOWS.md)**.
 
 ### Icons
@@ -205,6 +206,9 @@ src-tauri/
   tauri.conf.json          # window, CSP, bundle metadata
   icons/                   # radiant mark + generated icon sets
 scripts/make-icons.mjs     # icon pipeline (sharp + iconutil)
+scripts/checkpoint.mjs     # a new pinned block for spv.ts, read from two operators (npm run checkpoint)
+scripts/check-chain.mjs    # the chain check against the real servers, read only (npm run check:chain)
+scripts/checkpoint-age.mjs # release guard: the pinned block is at most 90 days old
 .github/workflows/build.yml# CI: Windows + macOS installers
 BUILDING-WINDOWS.md        # local Windows build guide
 ```
@@ -250,9 +254,10 @@ Properties:
 - Every server is asked which chain it serves (its genesis block) before it
   is used, so a testnet server can never show coins as RXD, nor a mainnet
   server show real RXD in testnet mode.
-- Every transaction body read from a server must hash to its txid before its
-  amounts, sender or tokens are used. There is no SPV, so a server can still
-  list a transaction that does not exist; balances are the server's word.
+- Every transaction body read from a server must hash to its txid before its amounts, sender or tokens are used.
+- **Proven:** the chain of block headers from a block pinned in the build to the tip, with each header's proof of work, and the place in its block of each of the newest 8 confirmed payments that the wallet could read in full.
+- **Compared:** the chain's tip, with a second operator.
+- **Still the server's word:** the balance. A server can leave a payment out. Tokens are not proven.
 - While a recovery phrase is shown or typed, the window is hidden from screen
   capture (Windows: `WDA_EXCLUDEFROMCAPTURE`; macOS: `NSWindowSharingNone`,
   which recent macOS screen-capture tools can ignore), and the phrase cannot be
@@ -262,6 +267,18 @@ Properties:
 **When a payment arrives.** While the wallet is open and unlocked, the balance pulses once when RXD or a token comes in. In Settings you can also turn on a notification: when the wallet's window is not in front, the taskbar button flashes (on a Mac the Dock icon bounces) and your computer shows "New activity in your wallet", with no amount, address or name. Nothing is sent anywhere for this. On Windows the notification works best with the installed version; the portable file alone may not show it. A missing notification does not mean no payment: open the wallet to be sure. A locked or closed wallet does not watch for payments.
 
 **The default server is the maintainer's own.** `rxdexplorer.com` is run by the author of this wallet. A wallet on the default server shows that server its addresses and its IP address, as any ElectrumX server sees them. If you would rather use another operator, enter its server in Settings, under Network & server.
+
+**A second operator is asked for the chain tip.** On mainnet, while the wallet is unlocked, it keeps a second connection to another operator and asks it for the chain tip: after unlocking, when you press Refresh, and at new blocks (at most about every five minutes while the check passes, at most once a minute while it does not). Rarely it also asks when one of your own payments confirms and its last answer is too old to use, which can show that operator that the wallet had a payment in that block. With the default server that operator is radiant4people.com, and radiantcore.org when that does not answer; with a server of one of those two it is the other one; rxdexplorer.com is never asked when you chose another server. This cannot be switched off, and a wallet on your own node does it too. That operator is sent nothing about the wallet. It sees the computer's IP address, when the wallet is open and when you press Refresh.
+
+Known limits of the chain proof:
+
+- The difficulty rule is not checked. Each block of a forged stretch needs at least half the pinned block's work, so a long forged chain is out of reach; but one or two forged blocks at the tip are within reach of a large miner who also controls the wallet's server. A payment only a block or two deep is therefore proven weakly: for a large payment, wait for more blocks. The other side of that bound: if real hash rate collapsed, honest headers would fall outside it and the wallet would show "Not verified" until a new checkpoint ships.
+- Payments in blocks older than the pinned block cannot be proven and are not marked.
+- Only the newest 8 confirmed payments are proven on each check.
+- With no second operator reachable, nothing is shown as verified.
+- Tokens are not proven.
+- A payment whose earlier transactions the server does not hand over cannot be checked; it is marked "not checked".
+- A payment the server lists in a block above the chain it handed over cannot be checked until the chain reaches that block; it is marked "not checked".
 
 A `.rxd` name you type, paste or read from a QR code is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your computer's IP address. Nothing else about your wallet is sent with the lookup. Turning off name lookups in Settings stops this.
 
@@ -371,6 +388,13 @@ sudo codesign --force --deep -s - "/Applications/Lumen RXD Wallet.app"
 You only need to do this **once per download**. The permanent fix is to sign
 with a **Developer ID** certificate and **notarize** in CI — see
 [Limitations](#limitations).
+
+## Before a release
+
+- `npm run checkpoint`: move the pinned block near the tip. It reads the block 200 below the tip from two operators, which must give the same header. Paste what it prints into `CHECKPOINT` in `src/lib/spv.ts` and into `src/test/pinned.json`, then run `npm test`. The Build workflow refuses a release tag whose pinned block is more than 90 days old.
+- `npm run check:chain` (Node 22.18 or newer): against the real servers, read only, it checks the header chain from the pinned block to the tip, another operator's tip, and the proof of one real transaction.
+- In the built app, with a test wallet on the public test phrase: Overview says "Chain verified to block" and a number. Nothing is sent.
+- In the release notes: say what is proven, what is compared and what is still the server's word, name the second connection, and list the known limits above. If no real payment was proven in the app, say that the marks on rows were checked against stand-in servers only.
 
 ## Limitations
 

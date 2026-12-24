@@ -68,6 +68,59 @@ export function isDefaultOperator(network: NetworkName, endpoint: string): boole
   return operator !== null && operator === operatorOf(network, defaultEndpoint(network));
 }
 
+/**
+ * The operator of any server: a known server's, else the listed operator whose
+ * domain its host is under, else none.
+ */
+function operatorBehind(network: NetworkName, endpoint: string): string | undefined {
+  const listed = operatorOf(network, endpoint);
+  if (listed) return listed;
+  let host: string;
+  try {
+    // Final dots are another spelling of the same host.
+    host = new URL(canonicalServerUrl(endpoint)).hostname.replace(/\.+$/, "");
+  } catch {
+    return undefined;
+  }
+  return SERVERS[network].find((s) => host === s.operator || host.endsWith(`.${s.operator}`))?.operator;
+}
+
+/**
+ * The known servers that are neither `endpoint` nor run by its operator,
+ * verified ones first. The others still count: only their chain height is used.
+ */
+function independentServers(network: NetworkName, endpoint: string): ServerEntry[] {
+  const operator = operatorBehind(network, endpoint);
+  const canon = canonicalServerUrl(endpoint);
+  const others = SERVERS[network].filter(
+    (s) => canonicalServerUrl(s.url) !== canon && s.operator !== operator,
+  );
+  return [
+    ...others.filter((s) => s.verified),
+    ...others.filter((s) => !s.verified),
+  ];
+}
+
+/** Up to `limit` servers to ask for a second opinion on the chain tip, each run by a different operator. */
+export function crossCheckCandidates(
+  network: NetworkName,
+  endpoint: string,
+  limit = 2,
+): ServerEntry[] {
+  // With another operator chosen, the default operator (the maintainer's own
+  // server) is never asked: choosing another is how the README says to avoid it.
+  const avoid = isDefaultOperator(network, endpoint) ? undefined : SERVERS[network][0]?.operator;
+  const picked: ServerEntry[] = [];
+  const operators = new Set<string>();
+  for (const entry of independentServers(network, endpoint)) {
+    if (entry.operator === avoid || operators.has(entry.operator)) continue;
+    operators.add(entry.operator);
+    picked.push(entry);
+    if (picked.length >= limit) break;
+  }
+  return picked;
+}
+
 /** The endpoint a wallet with these settings connects to; "" when there is none. */
 export function resolveEndpoint(settings: { network: NetworkName; customEndpoint: string }): string {
   return settings.customEndpoint || defaultEndpoint(settings.network);

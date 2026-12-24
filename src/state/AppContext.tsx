@@ -34,6 +34,8 @@ import {
 } from "../lib/store";
 import { isDefaultOperator, resolveEndpoint } from "../lib/servers";
 import { clampReceiveIndex, MAX_RECEIVE_INDEX } from "../lib/settings";
+import { applySpv, MAX_TIP_DRIFT, proofCandidates, type ChainResult, type SpvSnapshot } from "../lib/spv";
+import { lineState, type LineState } from "../lib/lineState";
 import {
   addressesToAsk,
   checkIsDue,
@@ -71,6 +73,7 @@ import {
 import {
   WalletService,
   coinOf,
+  type HistoryItem,
   type PaymentPlan,
   type ScanResult,
   type TokenHolding,
@@ -80,7 +83,22 @@ import {
 /** At most one notification in this time, however many payments arrive. */
 const ANNOUNCE_EVERY_MS = 60_000;
 
+/**
+ * The quiet time: a new block starts no check of its own within this time of a
+ * check that asked the second operator afresh and ended verified.
+ */
+const CHECK_EVERY_MS = 5 * 60_000;
+
+/** A check that Refresh did not ask for starts no sooner than this after the last one started. */
+const CHECK_SPACING_MS = 60_000;
+
 type UnlockStage = "searching" | "widened" | "settled";
+
+/** Who asks for a chain check: a session's first scan, Refresh, a new block, or a row without a result. */
+type CheckAsker = "first" | "refresh" | "block" | "row";
+
+/** A check that waits for CHECK_SPACING_MS to be up, and who asked for it: a block, if any did. */
+type HeldCheck = { by: "block" | "row"; timer: ReturnType<typeof setTimeout> };
 
 /** "error": the wallet file exists but cannot be read; nothing may be created over it. */
 export type Phase = "loading" | "setup" | "unlock" | "ready" | "error";
@@ -138,6 +156,12 @@ interface AppApi {
   arrivalPending: boolean;
   /** The balance card has shown it. */
   arrivalShown: () => void;
+  /** The last chain check that finished in this session; null until one has. Never saved. */
+  chain: ChainResult | null;
+  /** How many payments that check tried to prove, and how many it proved; null unless its chain passed. */
+  proofs: { checked: number; proven: number } | null;
+  /** What the line in the balance card says; null on testnet, where nothing is checked. */
+  line: LineState | null;
 }
 
 /** A payment stopped before it was broadcast: nothing was sent. */
@@ -312,6 +336,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [online, setOnline] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [arrivalPending, setArrivalPending] = useState(false);
+  const [chain, setChain] = useState<ChainResult | null>(null);
+  const [proofs, setProofs] = useState<AppApi["proofs"]>(null);
+  /** Whether the last scan to settle failed. */
+  const [scanFailed, setScanFailed] = useState(false);
 
   const serviceRef = useRef<WalletService | null>(null);
   const mnemonicRef = useRef<string | null>(null);
@@ -354,6 +382,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const unlockStageRef = useRef<UnlockStage>("searching");
   /** When the last notification was raised. A lock does not reset it. */
   const announcedAtRef = useRef(-Infinity);
+  /** Whether this session's service is on mainnet: nothing is checked anywhere else. */
+  const checksChainRef = useRef(false);
+  /** The rows on screen, for a check that cannot wait for a render. */
+  const rowsRef = useRef<HistoryItem[]>([]);
+  /** What the last check proved; null until one has ended, and when its chain failed. */
+  const snapshotRef = useRef<SpvSnapshot | null>(null);
+  /** The number of the newest check asked for in this session; 0 before the first. */
+  const checkSeqRef = useRef(0);
+  const checkRunningRef = useRef(false);
+  /**
+   * When the quiet time began: the end of the last check that was told to ask
+   * the second operator afresh (`checkChain(true)`) and ended verified. Null
+   * before one, and from a check that did not end verified. A row's check
+   * (`checkChain(false)`) that ends verified leaves it as it is, also when the
+   * service did ask for it, because the kept answer was too old or the chain
+   * did not pass with it: that renews the answer, not the quiet time.
+   */
+  const quietSinceRef = useRef<number | null>(null);
+  /** When the newest check of this session started. */
+  const checkStartedAtRef = useRef(-Infinity);
+  /** The check that is waiting for its minute to be up, if one is. */
+  const heldCheckRef = useRef<HeldCheck | null>(null);
+  /**
+   * Whether the last check left a row above its tip that was above the checked
+   * tip already when it started, with no block announced while it ran: rows
+   * above the tip then wait for the next block.
+   */
+  const leftAboveRef = useRef(false);
+  /** How many blocks the server has announced in this session. */
+  const blocksRef = useRef(0);
   /** The scan on screen, for the names check, which runs outside a render. */
   const scanRef = useRef<ScanResult | null>(null);
   /** The names last confirmed, and when. In memory only: never saved. */
@@ -433,6 +491,146 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [announce],
   );
 
+  /** The rows on screen that a check would prove and that have no result at their height. */
+  const rowsWithoutResult = useCallback(
+    () =>
+      proofCandidates(rowsRef.current).filter(
+        (row) => snapshotRef.current?.proofs.get(row.txid)?.height !== row.height,
+      ),
+    [],
+  );
+
+  /** Those of them above the tip of the last chain that passed: no proof was asked for them. */
+  const rowsAboveTip = useCallback(() => {
+    const tip = snapshotRef.current?.tip;
+    return tip === undefined ? [] : rowsWithoutResult().filter((row) => row.height > tip);
+  }, [rowsWithoutResult]);
+
+  /**
+   * Whether a row asks for a check: the last chain passed and a row has no
+   * result. A row above the checked tip has not failed, it has not been checked:
+   * it asks for one further check, and if that one leaves it there too, it waits
+   * for the next block. Else a server that lists a row at a height its headers
+   * never reach would be checked for ever.
+   */
+  const rowAsks = useCallback(() => {
+    const snapshot = snapshotRef.current;
+    return (
+      !!snapshot &&
+      rowsWithoutResult().some((row) => row.height <= snapshot.tip || !leftAboveRef.current)
+    );
+  }, [rowsWithoutResult]);
+
+  /**
+   * Check the chain and prove the newest rows, beside everything else: nothing
+   * waits for it. The service must never run two checks at once, so asking for
+   * one while another runs only makes that one out of date: nothing of it is
+   * used, and the new one starts when it ends.
+   *
+   * Only a session's first check and Refresh's start whenever they are asked
+   * for. One that a block or a row asks for starts no sooner than a minute after
+   * the last one started, so that the wallet's own server cannot make checks run
+   * back to back. Asked for earlier, it is held, by one timer, and starts when
+   * the minute is up if it is still wanted.
+   *
+   * A check that only a row asked for leaves the second operator alone where
+   * the service can (see `checkChain`): a question a few seconds after a block
+   * would tell that operator which block holds one of the wallet's payments.
+   */
+  const startCheck = useCallback(async (by: CheckAsker) => {
+    const svc = serviceRef.current;
+    if (!svc || !checksChainRef.current) return;
+    if (by === "block" || by === "row") {
+      if (checkRunningRef.current) return;
+      const since = Date.now() - checkStartedAtRef.current;
+      // A negative time: the clock was set back.
+      if (since >= 0 && since < CHECK_SPACING_MS) {
+        if (heldCheckRef.current) {
+          if (by === "block") heldCheckRef.current.by = by;
+          return;
+        }
+        const held: HeldCheck = {
+          by,
+          timer: setTimeout(() => {
+            heldCheckRef.current = null;
+            // A block's is wanted whatever the rows say; a row's only while one still asks.
+            if (held.by === "block" || rowAsks()) void startCheck(held.by);
+          }, CHECK_SPACING_MS - since),
+        };
+        heldCheckRef.current = held;
+        return;
+      }
+    }
+    checkSeqRef.current += 1;
+    if (checkRunningRef.current) return;
+    checkRunningRef.current = true;
+    // Whoever asked for a held check, this one is it.
+    clearTimeout(heldCheckRef.current?.timer);
+    heldCheckRef.current = null;
+    const session = sessionRef.current;
+    // Only Refresh asks for a check while one runs, so the one that takes its place is Refresh's.
+    for (let replaced = false; ; replaced = true) {
+      const seq = checkSeqRef.current;
+      checkStartedAtRef.current = Date.now();
+      // For the rows above the last checked tip, this is the one further check.
+      const above = new Set(rowsAboveTip().map((row) => row.txid));
+      const blocks = blocksRef.current;
+      const fresh = by !== "row" || replaced;
+      const result = await svc.checkChain(fresh);
+      // The session is over: what is in the refs belongs to the next one.
+      if (session !== sessionRef.current) return;
+      if (seq !== checkSeqRef.current) continue;
+      let snapshot: SpvSnapshot | null = null;
+      if (result.ok) {
+        const found = await svc.proveRows(rowsRef.current, result);
+        if (session !== sessionRef.current) return;
+        if (seq !== checkSeqRef.current) continue;
+        snapshot = { tip: result.tip, proofs: found };
+      }
+      const checked = snapshot?.proofs.size ?? 0;
+      const proven = [...(snapshot?.proofs.values() ?? [])].filter((p) => p.verified).length;
+      const rows = applySpv(rowsRef.current, snapshot);
+      snapshotRef.current = snapshot;
+      rowsRef.current = rows;
+      if (!snapshot || proven < checked) quietSinceRef.current = null;
+      else if (fresh) quietSinceRef.current = Date.now();
+      // Not when a block was announced meanwhile: one of those rows may be in it, so it asks again.
+      leftAboveRef.current =
+        blocks === blocksRef.current && rowsAboveTip().some((row) => above.has(row.txid));
+      setChain(result);
+      setProofs(snapshot && { checked, proven });
+      setScan((shown) => shown && { ...shown, history: rows });
+      break;
+    }
+    checkRunningRef.current = false;
+    // A row that came or moved while the proofs were fetched has none yet, nor has one above the tip.
+    if (rowAsks()) void startCheck("row");
+  }, [rowAsks, rowsAboveTip]);
+
+  /**
+   * The server announced a block: check again, unless this is the quiet time
+   * (see `quietSinceRef`). In the quiet time only a row without a result is a
+   * reason to check, and the check is then the row's, not the block's: the
+   * block alone never makes the wallet ask the second operator afresh, at a
+   * moment when a wallet with no payment waiting would stay silent.
+   */
+  const onNewBlock = useCallback(() => {
+    // A row that was left above the checked tip may be in this block.
+    leftAboveRef.current = false;
+    blocksRef.current += 1;
+    if (checkSeqRef.current === 0 || checkRunningRef.current) return;
+    if (quietSinceRef.current !== null) {
+      const since = Date.now() - quietSinceRef.current;
+      // A negative time: the clock was set back.
+      if (since >= 0 && since <= CHECK_EVERY_MS) {
+        // One that is held already for a row stays as it is.
+        if (rowsWithoutResult().length > 0 && !heldCheckRef.current) void startCheck("row");
+        return;
+      }
+    }
+    void startCheck("block");
+  }, [rowsWithoutResult, startCheck]);
+
   // ---- the names this wallet holds ------------------------------------------
   const stopNamesCheck = useCallback(() => {
     namesCheckRef.current.running?.abort();
@@ -503,7 +701,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [startNamesCheck]);
   const ownNames = namesNow && ownNamesEnabled(settings) ? namesNow.shown : NO_NAMES;
 
-  const doRescan = useCallback(async () => {
+  /** Scan, and show the result. `wantsCheck`: check the chain after it, whatever it brings (Refresh). */
+  const doRescan = useCallback(async (wantsCheck = false) => {
     const svc = serviceRef.current;
     if (!svc) return;
     const session = sessionRef.current;
@@ -513,22 +712,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const startedAt = unlockStageRef.current;
     // An older scan that finishes last must not replace a newer one's result.
     const current = () => session === sessionRef.current && seq === scanSeqRef.current;
+    let asker: CheckAsker | null = wantsCheck ? "refresh" : null;
     setScanning(true);
     try {
       const result = await svc.scan();
       if (current()) {
+        const rows = applySpv(result.history, snapshotRef.current);
+        rowsRef.current = rows;
         scanRef.current = result;
-        setScan(result);
+        setScan({ ...result, history: rows });
+        setScanFailed(false);
         noteArrivals(result, startedAt);
         startNamesCheck(false);
+        // The session's first check, or a row that the last one did not prove.
+        if (checkSeqRef.current === 0) asker ??= "first";
+        else if (!checkRunningRef.current && rowAsks()) asker ??= "row";
       }
     } catch (e) {
       // The previous scan stays on screen: a failed refresh is not an empty wallet.
-      if (current()) setError(`Couldn't refresh: ${friendly(e)}`);
+      if (current()) {
+        setError(`Couldn't refresh: ${friendly(e)}`);
+        setScanFailed(true);
+      }
     } finally {
       if (current()) setScanning(false);
     }
-  }, [noteArrivals, startNamesCheck]);
+    if (asker && session === sessionRef.current) void startCheck(asker);
+  }, [noteArrivals, rowAsks, startCheck, startNamesCheck]);
 
   const teardown = useCallback(() => {
     sessionRef.current += 1;
@@ -539,6 +749,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     seenRef.current = null;
     unlockStageRef.current = "searching";
     setArrivalPending(false);
+    checksChainRef.current = false;
+    rowsRef.current = [];
+    snapshotRef.current = null;
+    checkSeqRef.current = 0;
+    checkRunningRef.current = false;
+    quietSinceRef.current = null;
+    checkStartedAtRef.current = -Infinity;
+    clearTimeout(heldCheckRef.current?.timer);
+    heldCheckRef.current = null;
+    leftAboveRef.current = false;
+    blocksRef.current = 0;
+    setChain(null);
+    setProofs(null);
+    setScanFailed(false);
     stopNamesCheck();
     namesCheckRef.current = { sent: new Set() };
     setFoundNames(null); // clears its timer too
@@ -557,6 +781,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       coinTypeRef.current = coinType;
       const svc = buildService(mnemonic, coinType, s);
       serviceRef.current = svc;
+      checksChainRef.current = s.network === "mainnet";
       svc.onConnection(setOnline);
       setPhase("ready");
       try {
@@ -605,8 +830,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         .catch(() => {
           /* live updates are best-effort; Refresh still works */
         });
+      if (checksChainRef.current) {
+        void svc.watchBlocks(() => {
+          if (!stale()) onNewBlock();
+        });
+      }
     },
-    [buildService, doRescan, teardown],
+    [buildService, doRescan, onNewBlock, teardown],
   );
   // ---- actions ------------------------------------------------------------
   const createWallet = useCallback(
@@ -740,7 +970,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const refresh = useCallback(async () => {
-    await doRescan();
+    await doRescan(true);
     startNamesCheck(true);
   }, [doRescan, startNamesCheck]);
 
@@ -1045,6 +1275,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => void listening.then((stop) => stop());
   }, [lock]);
 
+  const line = useMemo(
+    () =>
+      settings.network === "mainnet"
+        ? lineState({
+            spv: chain,
+            spvProofs: proofs,
+            tipDrift: null,
+            maxTipDrift: MAX_TIP_DRIFT,
+            refreshError: scanFailed ? "the last refresh failed" : "",
+            reloadMissed: false,
+            historyMissing: false,
+          })
+        : null,
+    [settings.network, chain, proofs, scanFailed],
+  );
+
   const api = useMemo<AppApi>(
     () => ({
       phase,
@@ -1084,6 +1330,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       passwordWaitMs,
       arrivalPending,
       arrivalShown,
+      chain,
+      proofs,
+      line,
     }),
     [
       phase,
@@ -1110,6 +1359,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       revealMnemonic,
       arrivalPending,
       arrivalShown,
+      chain,
+      proofs,
+      line,
     ],
   );
 

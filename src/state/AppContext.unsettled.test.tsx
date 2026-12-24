@@ -77,6 +77,11 @@ vi.mock("../lib/walletService", async (importOriginal) => ({
     }
     async subscribe() {}
     dispose() {}
+    checkChain = () => new Promise(() => {});
+    async proveRows() {
+      return new Map();
+    }
+    async watchBlocks() {}
     maxSendable() {
       return 0n;
     }
@@ -396,7 +401,7 @@ describe("a payment that is sent", () => {
     let sending = true;
     svc.paymentKnown.mockImplementation(async () => !sending);
 
-    // Another review is started meanwhile: from the keyboard, or from a fresh form.
+    // Another review is started meanwhile: from the form under the open review, should anything reach it, or from a fresh form.
     let second!: Promise<unknown>;
     await act(async () => {
       second = api.current.prepareSend("1y", 1n).catch((e: unknown) => e);

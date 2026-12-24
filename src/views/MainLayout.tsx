@@ -18,6 +18,7 @@ import { HistoryView } from "./HistoryView";
 import { TokensView } from "./TokensView";
 import { AddressesView } from "./AddressesView";
 import { SettingsView } from "./SettingsView";
+import { ChainNotice } from "./ChainProof";
 
 const TABS: { id: Tab; label: string; icon: (p: { size?: number; className?: string }) => JSX.Element }[] = [
   { id: "overview", label: "Overview", icon: HomeIcon },
@@ -126,6 +127,8 @@ export function MainLayout() {
             </span>
           )}
         </header>
+        {/* Above the scrolling area, so that it is in view wherever the page is scrolled to. */}
+        <ChainNotice onChangeServer={() => setTab("settings")} />
         <div className="flex-1 overflow-y-auto p-6">
           {error && (
             <div className="mb-4">
