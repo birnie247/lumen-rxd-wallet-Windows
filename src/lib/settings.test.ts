@@ -43,7 +43,7 @@ describe("receive index", () => {
 
 describe("sanitizeSettings", () => {
   it("keeps good values", () => {
-    const good = { network: "testnet", customEndpoint: "wss://t.example", receiveIndex: 7, autoLockMinutes: 1, nameLookups: false };
+    const good = { network: "testnet", customEndpoint: "wss://t.example", receiveIndex: 7, autoLockMinutes: 1, nameLookups: false, showMyNames: true };
     expect(sanitizeSettings(good)).toEqual({ settings: good, problems: [] });
   });
 
@@ -60,6 +60,7 @@ describe("sanitizeSettings", () => {
       receiveIndex: 0,
       autoLockMinutes: 15,
       nameLookups: true,
+      showMyNames: null,
     });
     expect(problems.length).toBeGreaterThan(0);
   });
@@ -73,4 +74,15 @@ it("resets a name-lookup value that is not true or false", () => {
   const { settings, problems } = sanitizeSettings({ nameLookups: "no" });
   expect(settings.nameLookups).toBe(true);
   expect(problems[0]).toContain("name lookups");
+});
+
+it("leaves 'Show my names' not chosen until the saved value says on or off", () => {
+  expect(sanitizeSettings({}).settings.showMyNames).toBeNull();
+  expect(sanitizeSettings({ showMyNames: true }).settings.showMyNames).toBe(true);
+  expect(sanitizeSettings({ showMyNames: false }).settings.showMyNames).toBe(false);
+});
+it("resets a 'Show my names' value that is none of the three", () => {
+  const { settings, problems } = sanitizeSettings({ showMyNames: "yes" });
+  expect(settings.showMyNames).toBeNull();
+  expect(problems[0]).toContain("show my names");
 });

@@ -118,6 +118,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     receiveIndex: 0,
     autoLockMinutes: 15,
     nameLookups: true,
+    showMyNames: null,
   });
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -344,6 +345,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         receiveIndex: 0,
         autoLockMinutes: settingsRef.current.autoLockMinutes,
         nameLookups: settingsRef.current.nameLookups,
+        // Off stays off. On is forgotten: another wallet has other addresses, so sending them is asked about afresh.
+        showMyNames: settingsRef.current.showMyNames === false ? false : null,
       };
       await saveKey(SETTINGS_KEY, s);
       setSettings(s);
