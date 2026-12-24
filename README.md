@@ -140,22 +140,26 @@ and the in-app `src/assets/radiant-mark.png`.
          │                                └─ wallet.json (encrypted vault)
          ▼                              tauri-plugin-opener
  lib/walletService.ts                     └─ opens explorer links
-   ├─ HD derivation (m/44'/512'/…)
-   ├─ ref-safe funding selection
+   ├─ HD derivation (m/44'/512'/…)      tauri-plugin-notification
+   ├─ ref-safe funding selection          └─ one fixed text (announce_arrival)
    ├─ tx build + signing (SIGHASH_ALL|FORKID)
    └─ ElectrumX client ───────wss──────►  wss://rxdexplorer.com
                                           https://radiantcore.org/api (WAVE)
 ```
 
 - **All key material and signing happen in the webview** using the Radiant SDK
-  (`@radiant-core/radiantjs` under the hood). Rust never sees the seed; it only
-  persists the encrypted vault and opens URLs.
+  (`@radiant-core/radiantjs` under the hood). Rust never sees the seed; it
+  persists the encrypted vault and the settings, opens URLs and shows the
+  arrival notification.
 - The Rust side is deliberately thin: `src-tauri/src/lib.rs` registers the
-  opener and single-instance plugins and a navigation guard,
+  opener, notification and single-instance plugins and a navigation guard, and
+  holds the `announce_arrival` command, whose notification text is fixed there,
   `src-tauri/src/storage.rs` reads and writes `wallet.json`, and
   `src-tauri/src/lock_signal.rs` tells the page when the computer goes to
-  sleep, locks or switches users. Only that last part differs between macOS and
-  Windows; the rest of the security-critical surface is the same code.
+  sleep, locks or switches users. Only that last part and the click on a
+  notification (on Windows the app brings its window forward, on a Mac the
+  system decides) differ between macOS and Windows; the rest of the
+  security-critical surface is the same code.
 - `src/shims.ts` must stay the first import — it installs the `Buffer`,
   `process` and `global` shims that radiantjs expects in a browser context.
 
@@ -192,7 +196,7 @@ src/
     HistoryView  TokensView  AddressesView    # activity, Glyph, all addresses
     SettingsView                              # network, security, about
 src-tauri/
-  src/lib.rs               # Tauri entry (opener, single instance, navigation guard)
+  src/lib.rs               # Tauri entry (opener, single instance, navigation guard, notification)
   src/storage.rs           # wallet.json: fixed path, named keys, atomic saves
   src/lock_signal.rs       # sleep, screen lock and user switch: tells the page
   tauri.conf.json          # window, CSP, bundle metadata
@@ -223,7 +227,8 @@ Keys inside it:
 - `vault` — `{ v, salt, iterations, iv, ciphertext }`: the BIP-39 mnemonic and
   coin type, encrypted with a key derived from your password
   (PBKDF2-SHA256, 600,000 iterations, AES-256-GCM with a random IV)
-- `settings` — network, custom endpoint, current receive index, auto-lock
+- `settings` — network, custom endpoint, current receive index, auto-lock,
+  arrival notifications
 
 Properties:
 
