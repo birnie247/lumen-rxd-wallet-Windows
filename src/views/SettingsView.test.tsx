@@ -25,7 +25,7 @@ afterEach(cleanup);
 
 function setApp(overrides: Record<string, unknown> = {}) {
   app.current = {
-    settings: { network: "mainnet", customEndpoint: "", receiveIndex: 0, autoLockMinutes: 15 },
+    settings: { network: "mainnet", customEndpoint: "", receiveIndex: 0, autoLockMinutes: 15, notifyArrivals: false },
     updateSettings: vi.fn(),
     revealMnemonic: vi.fn(async () => TEST_MNEMONIC),
     changePassword: vi.fn(),
@@ -63,6 +63,19 @@ describe("Settings", () => {
     });
     expect(screen.getByText(/must start with wss:\/\//)).toBeTruthy();
     expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("turns arrival notifications on from the Notifications section", () => {
+    const updateSettings = vi.fn();
+    setApp({ updateSettings });
+    render(<SettingsView />);
+    const section = screen.getByText("Notifications", { selector: "h2" }).closest("section")!;
+    const checkbox = within(section).getByLabelText<HTMLInputElement>("Tell me when a payment arrives");
+    expect(checkbox.checked).toBe(false);
+    fireEvent.click(checkbox);
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(updateSettings).toHaveBeenCalledWith({ notifyArrivals: true });
+    expect(within(section).getByText(/No amount, address or name is shown\./)).toBeTruthy();
   });
 
   it("shows the default server as the placeholder on mainnet and none on testnet", () => {

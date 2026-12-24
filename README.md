@@ -50,6 +50,7 @@ down with a strict CSP.
 - History survives mempool/unconfirmed transactions and server quirks
   (see [Implementation notes](#implementation-notes))
 - Glyph **FT/NFT discovery** and token transfers, reviewed before they are sent
+- A pulse on the balance when a payment arrives, and, if you turn it on, a notification that says only "New activity in your wallet".
 - Deep links to [rxdexplorer.com](https://rxdexplorer.com) for every
   transaction and address
 
@@ -245,6 +246,8 @@ Properties:
   which recent macOS screen-capture tools can ignore), and the phrase cannot be
   selected or copied. A new wallet is saved only after three of its words are
   typed back.
+
+**When a payment arrives.** While the wallet is open and unlocked, the balance pulses once when RXD or a token comes in. In Settings you can also turn on a notification: when the wallet's window is not in front, the taskbar button flashes (on a Mac the Dock icon bounces) and your computer shows "New activity in your wallet", with no amount, address or name. Nothing is sent anywhere for this. On Windows the notification needs the installed version; the portable file alone cannot show it. A missing notification does not mean no payment: open the wallet to be sure. A locked or closed wallet does not watch for payments.
 
 **The default server is the maintainer's own.** `rxdexplorer.com` is run by the author of this wallet. A wallet on the default server shows that server its addresses and its IP address, as any ElectrumX server sees them. If you would rather use another operator, enter its server in Settings, under Network & server.
 

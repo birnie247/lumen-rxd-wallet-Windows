@@ -1,5 +1,5 @@
 /**
- * Settings: network & ElectrumX server, auto-lock, security
+ * Settings: network & ElectrumX server, auto-lock, notifications, security
  * (reveal phrase / change password / erase), and about/links.
  */
 import { useState } from "react";
@@ -120,6 +120,35 @@ export function SettingsView() {
             <option value="60">1 hour</option>
           </select>
         </Field>
+      </section>
+
+      {/* Notifications */}
+      <section className="rounded-2xl border border-line bg-card p-5">
+        <h2 className="mb-4 text-[14px] font-semibold">Notifications</h2>
+        <label className="flex cursor-pointer items-center gap-2.5 text-[13.5px]">
+          <input
+            type="checkbox"
+            checked={settings.notifyArrivals}
+            onChange={(e) => void updateSettings({ notifyArrivals: e.target.checked })}
+            className="h-4 w-4 accent-accent"
+          />
+          Tell me when a payment arrives
+        </label>
+        <div className="mt-3 space-y-2 text-[12px] leading-relaxed text-muted">
+          <p>
+            On: when RXD or a token arrives while the wallet is open and unlocked, and its window
+            is not in front, the taskbar button flashes (on a Mac the Dock icon bounces) and your
+            computer shows "New activity in your wallet". No amount, address or name is shown.
+            Nothing is sent anywhere for this.
+          </p>
+          <p>Off: only the pulse inside the window.</p>
+          <p>
+            If no notification appears, check that notifications are allowed for Lumen in your
+            system's settings. On Windows they need the installed version on this PC: the portable
+            file alone cannot show them.
+          </p>
+          <p>A missing notification does not mean no payment: open the wallet to be sure.</p>
+        </div>
       </section>
 
       <SecuritySection />

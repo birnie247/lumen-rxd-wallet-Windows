@@ -1,6 +1,7 @@
 /** Overview: balance, receive card (QR / new address), send panel, recent activity. */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useApp } from "../state/AppContext";
+import { windowFocused, onWindowFocus } from "../lib/attention";
 import { fmtRxd, fmtSignedRxd, truncateMiddle } from "../lib/format";
 import {
   Button,
@@ -12,10 +13,54 @@ import { SendPanel } from "./SendPanel";
 import { QrModal } from "./QrModal";
 import { HistoryRow } from "./HistoryView";
 
+/**
+ * One pulse of the balance card for whatever has arrived, held until the card
+ * is in front of the user. `onScreen`: whether the card is drawn at all.
+ */
+function useArrivalPulse(onScreen: boolean) {
+  const { arrivalPending, arrivalShown } = useApp();
+  const [pulsing, setPulsing] = useState(false);
+  const due = arrivalPending && onScreen;
+
+  useEffect(() => {
+    if (!due) return;
+    let over = false;
+    let stopListening: (() => void) | undefined;
+    const pulse = () => {
+      if (over) return;
+      over = true;
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) setPulsing(true);
+      arrivalShown();
+    };
+    const waitForFocus = async () => {
+      if (await windowFocused()) return pulse();
+      if (over) return;
+      try {
+        const stop = await onWindowFocus((focused) => focused && pulse());
+        if (over) return stop();
+        stopListening = stop;
+      } catch {
+        // The focus cannot be waited for: better a pulse nobody sees than one held for ever.
+        return pulse();
+      }
+      // Asked again: the focus may have come before the listening began.
+      if (await windowFocused()) pulse();
+    };
+    void waitForFocus();
+    return () => {
+      over = true;
+      stopListening?.();
+    };
+  }, [due, arrivalShown]);
+
+  return { pulsing, pulseEnded: () => setPulsing(false) };
+}
+
 export function OverviewView() {
   const { scan, settings, currentAddress, newAddress } = useApp();
   const [showQr, setShowQr] = useState(false);
   const [newAddrBusy, setNewAddrBusy] = useState(false);
+  const { pulsing, pulseEnded } = useArrivalPulse(!!scan && !!currentAddress);
 
   if (!scan || !currentAddress) {
     return <EmptyState title="Syncing…" body="Waiting for the first scan to complete." />;
@@ -30,7 +75,12 @@ export function OverviewView() {
     <div className="space-y-5">
       {/* Balance */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.4fr_1fr]">
-        <div className="relative overflow-hidden rounded-2xl border border-line bg-card p-6">
+        <div
+          className={`relative overflow-hidden rounded-2xl border border-line bg-card p-6 ${
+            pulsing ? "arrival-pulse" : ""
+          }`}
+          onAnimationEnd={pulseEnded}
+        >
           <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-gradient-to-br from-accent/25 to-accent2/5 blur-2xl" />
           <div className="text-[12.5px] font-medium text-muted">Total balance</div>
           <div className="mt-2 flex items-baseline gap-2">
