@@ -34,7 +34,16 @@ vi.mock("../lib/walletService", () => ({
     onConnection() {}
     async connect() {}
     async scan() {
-      return { confirmed: 0n, unconfirmed: 0n, utxos: [], history: [], tokens: [], perAddress: {} };
+      return {
+        confirmed: 0n,
+        unconfirmed: 0n,
+        utxos: [],
+        history: [],
+        tokens: [],
+        perAddress: {},
+        listed: [],
+        listedConfirmed: [],
+      };
     }
     async probeForUsedAddresses() {
       return null;
@@ -43,6 +52,12 @@ vi.mock("../lib/walletService", () => ({
     dispose() {}
     maxSendable() {
       return 0n;
+    }
+    async provenChain() {
+      return "mainnet";
+    }
+    get firstAddress() {
+      return "1x";
     }
     get currentAddress() {
       return { address: "1x", path: "m", index: 0 };
@@ -55,7 +70,7 @@ vi.mock("../lib/walletService", () => ({
 
 import { AppProvider, NotSentError, useApp } from "./AppContext";
 
-const PLAN = { hex: "00", txid: "ab".repeat(32), to: "1y", amount: 1n, fee: 1n, change: 0n, outputs: [] };
+const PLAN = { hex: "00", txid: "ab".repeat(32), to: "1y", amount: 1n, fee: 1n, change: 0n, outputs: [], coin: `${"c0".repeat(32)}:0` };
 
 beforeEach(() => {
   disk.clear();

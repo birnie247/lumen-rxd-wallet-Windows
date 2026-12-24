@@ -43,7 +43,7 @@ describe("receive index", () => {
 
 describe("sanitizeSettings", () => {
   it("keeps good values", () => {
-    const good = { network: "testnet", customEndpoint: "wss://t.example", receiveIndex: 7, autoLockMinutes: 1 };
+    const good = { network: "testnet", customEndpoint: "wss://t.example", receiveIndex: 7, autoLockMinutes: 1, nameLookups: false };
     expect(sanitizeSettings(good)).toEqual({ settings: good, problems: [] });
   });
 
@@ -59,7 +59,18 @@ describe("sanitizeSettings", () => {
       customEndpoint: "",
       receiveIndex: 0,
       autoLockMinutes: 15,
+      nameLookups: true,
     });
     expect(problems.length).toBeGreaterThan(0);
   });
+});
+
+it("turns name lookups on unless the saved value says off", () => {
+  expect(sanitizeSettings({}).settings.nameLookups).toBe(true);
+  expect(sanitizeSettings({ nameLookups: false }).settings.nameLookups).toBe(false);
+});
+it("resets a name-lookup value that is not true or false", () => {
+  const { settings, problems } = sanitizeSettings({ nameLookups: "no" });
+  expect(settings.nameLookups).toBe(true);
+  expect(problems[0]).toContain("name lookups");
 });

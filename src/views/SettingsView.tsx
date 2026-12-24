@@ -1,5 +1,5 @@
 /**
- * Settings: network & ElectrumX server, auto-lock, security
+ * Settings: network & ElectrumX server, auto-lock, name lookups, security
  * (reveal phrase / change password / erase), and about/links.
  */
 import { useState } from "react";
@@ -122,6 +122,25 @@ export function SettingsView() {
         </Field>
       </section>
 
+      {/* Names */}
+      <section className="rounded-2xl border border-line bg-card p-5">
+        <h2 className="mb-4 text-[14px] font-semibold">Names</h2>
+        <label className="flex cursor-pointer items-center gap-2.5">
+          <input
+            type="checkbox"
+            checked={settings.nameLookups}
+            onChange={(e) => void updateSettings({ nameLookups: e.target.checked })}
+            className="h-4 w-4 accent-accent"
+          />
+          <span className="text-[13px] font-medium text-muted">Look up .rxd names</span>
+        </label>
+        <p className="mt-2 text-[12px] text-faint">
+          On: a name you enter is looked up at rxdexplorer.com and radiantcore.org. Each sees the
+          name and this computer's IP address. Off: names are not looked up, and you paste an
+          address instead.
+        </p>
+      </section>
+
       <SecuritySection />
 
       {/* About */}
@@ -146,8 +165,8 @@ export function SettingsView() {
         </div>
         <p className="mt-4 text-[11.5px] leading-relaxed text-faint">
           Your recovery phrase is encrypted with your password (PBKDF2 → AES-256-GCM) and
-          stored only on this Mac. The wallet talks to ElectrumX servers; no keys ever leave
-          the app.
+          stored only on this Mac. The wallet talks to ElectrumX servers, and to two name
+          servers when it looks up a .rxd name; no keys ever leave the app.
         </p>
       </section>
     </div>

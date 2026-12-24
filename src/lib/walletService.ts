@@ -28,6 +28,7 @@ import {
   radiantjs,
   estimateFee,
   filterFundingCandidates,
+  InsufficientFundsError,
   DUST_LIMIT,
   MIN_RELAY_FEE_RATE,
   type DerivedKey,
@@ -37,7 +38,7 @@ import {
 } from "@radiant-core/sdk";
 import { checkAddress } from "./address";
 import { LockableElectrumClient, WalletLockedError } from "./client";
-import { checkServerChain } from "./network";
+import { checkServerChain, type ChainName } from "./network";
 import { NO_SERVER_MESSAGE } from "./servers";
 import { bodyMatchesTxid } from "./txid";
 
@@ -83,6 +84,7 @@ export interface TokenHolding {
 export interface PaymentPlan {
   hex: string;
   txid: string;
+  /** The address the signed transaction pays, read back from it. */
   to: string;
   amount: bigint;
   /** Inputs minus outputs of the signed transaction. */
@@ -90,16 +92,21 @@ export interface PaymentPlan {
   /** What the transaction pays back to this wallet (0 for Max). */
   change: bigint;
   outputs: { address: string | null; value: bigint; own: boolean }[];
+  /** One plain RXD coin this transaction spends, as "<txid>:<vout>" in lowercase: its first RXD input. */
+  coin: string;
 }
 
 /** A signed token transfer, for the review sheet. */
 export interface TokenTransferPlan {
   hex: string;
   txid: string;
+  /** The address the signed transaction pays, read back from it. */
   to: string;
   /** Inputs minus outputs of the signed transaction. */
   fee: bigint;
   token: TokenHolding;
+  /** One plain RXD coin this transaction spends, as "<txid>:<vout>" in lowercase: its first RXD input. */
+  coin: string;
 }
 
 export interface PerAddress {
@@ -115,6 +122,10 @@ export interface ScanResult {
   history: HistoryItem[];
   tokens: TokenHolding[];
   perAddress: Record<string, PerAddress>;
+  /** IDs of every transaction the server listed for the wallet's addresses, read or not, shown or not. */
+  listed: string[];
+  /** Those of listed that the server lists in a block. */
+  listedConfirmed: string[];
 }
 
 const FETCH_CONCURRENCY = 8;
@@ -142,6 +153,24 @@ export function tokenScriptHashesFor(address: string): { kind: "nft" | "ft"; has
       zeroRefs(kind === "nft" ? nftScript(address, ZERO_REF) : ftScript(address, ZERO_REF)),
     ),
   }));
+}
+
+/** The builder gave another ID than the signed transaction has. */
+function wrongTxid(): Error {
+  return new Error("Internal error: the signed payment's ID does not match its bytes");
+}
+
+/** The signed transaction does not send what was asked, where it was asked. */
+function wrongDestination(): Error {
+  return new Error("Internal error: the signed transaction does not pay the address entered");
+}
+
+/**
+ * A coin as "<txid>:<vout>". Its ID comes from the server, spelled as the
+ * server chose: in lowercase here, the one form a payment's record keeps.
+ */
+export function coinOf(utxo: { txid: string; vout: number }): string {
+  return `${utxo.txid.toLowerCase()}:${utxo.vout}`;
 }
 
 /** Run `fn` over `items`, at most `limit` at a time, stopping at the first failure. */
@@ -190,8 +219,8 @@ export class WalletService {
   private headerTimeCache = new Map<number, number | undefined>();
   /** Addresses found by the gap-limit walk (both chains); used to classify txs. */
   private _discovered: DerivedKey[] = [];
-  /** The server has said it serves this wallet's chain, on the current socket. */
-  private chainChecked = false;
+  /** The chain the server has shown it serves, on the current socket. */
+  private chain: ChainName | null = null;
   /** Scripthashes subscribed for live updates, and what to call on a change. */
   private watched = new Set<string>();
   private onChange: (() => void) | null = null;
@@ -213,7 +242,7 @@ export class WalletService {
     this.client = new LockableElectrumClient({ ...(endpoint ? { endpoint } : { network }), webSocketCtor });
     if (!endpoint) this.client.noServer = NO_SERVER_MESSAGE;
     this.client.onReconnect = () => {
-      this.chainChecked = false;
+      this.chain = null;
       this.resubscribe();
     };
     // Derive BOTH the external (receive, change=0) and internal (change, change=1)
@@ -234,16 +263,28 @@ export class WalletService {
     return this._external[this._external.length - 1];
   }
 
+  /**
+   * The first receive address: public, and different for every recovery phrase
+   * and coin type. Stands for the wallet.
+   */
+  get firstAddress(): string {
+    return this._external[0].address;
+  }
+
   /** Network fee floor (photons/byte). */
   get feeRate(): bigint {
     return MIN_RELAY_FEE_RATE[this.network];
   }
 
-  /** Ask the server which chain it serves, once per socket. */
-  private async ensureChain(): Promise<void> {
-    if (this.chainChecked) return;
-    await checkServerChain(this.client, this.network);
-    this.chainChecked = true;
+  /**
+   * The chain this connection has shown it serves. Asks the server when this
+   * connection has not been asked yet, and throws when it is not the wallet's.
+   */
+  async provenChain(): Promise<ChainName> {
+    // Connect first: a dropped socket forgets its chain only once a new one opens.
+    await this.client.connect();
+    this.chain ??= await checkServerChain(this.client, this.network);
+    return this.chain;
   }
 
   /**
@@ -252,8 +293,7 @@ export class WalletService {
    * address, and the caller keeps showing the previous scan.
    */
   async scan(): Promise<ScanResult> {
-    await this.client.connect();
-    await this.ensureChain();
+    await this.provenChain();
 
     // 1) Gap-limit discovery across BOTH chains, driven by history (so spent
     //    but previously used addresses are recognised). This is what lets us
@@ -315,7 +355,16 @@ export class WalletService {
       if (xPending !== yPending) return xPending ? -1 : 1;
       return y.time - x.time || y.height - x.height;
     });
-    return { confirmed, unconfirmed, utxos, history: historyItems, tokens, perAddress };
+    return {
+      confirmed,
+      unconfirmed,
+      utxos,
+      history: historyItems,
+      tokens,
+      perAddress,
+      listed: [...heights.keys()],
+      listedConfirmed: [...heights].filter(([, height]) => height > 0).map(([txid]) => txid),
+    };
   }
 
   /** An address is used when its RXD script or either token script has history. */
@@ -592,8 +641,7 @@ export class WalletService {
     gapLimit = 20,
     maxAddresses = 200,
   ): Promise<number | null> {
-    await this.client.connect();
-    await this.ensureChain();
+    await this.provenChain();
     const initialStart = this._external.length; // = receiveIndex + 1
     let start = initialStart;
     let highest: number | null = null;
@@ -685,6 +733,51 @@ export class WalletService {
   }
 
   /**
+   * The plain RXD coins among `utxos`. With `mustSpend`, a coin as
+   * "<txid>:<vout>", that coin comes first, and it must be one of them: a coin
+   * that is gone, or that carries a token, cannot be spent as RXD.
+   */
+  private spendable(utxos: TaggedUtxo[], mustSpend?: string): TaggedUtxo[] {
+    const plain = filterFundingCandidates(utxos) as TaggedUtxo[];
+    if (mustSpend === undefined) return plain;
+    const required = plain.find((u) => coinOf(u) === mustSpend);
+    if (!required) throw new Error("Internal error: the coin an earlier payment used is not spendable");
+    return [required, ...plain.filter((u) => coinOf(u) !== mustSpend)];
+  }
+
+  /**
+   * The coins that pay `target` and the fee, as the SDK selects them: the
+   * largest first, until they cover both with room for change.
+   * `extraInputBytes` is the size of an input the caller adds itself.
+   *
+   * With `mustSpend`, that coin is the first of them: alone when it covers
+   * both by the same rule, and otherwise with the SDK's choice among the other
+   * coins for what is still missing.
+   */
+  private selectFunding(
+    utxos: TaggedUtxo[],
+    target: bigint,
+    extraInputBytes: bigint,
+    mustSpend?: string,
+  ): TaggedUtxo[] {
+    const select = (from: TaggedUtxo[], amount: bigint, extra: bigint) =>
+      selectRxdFunding(from, amount, this.feeRate, {
+        baseOutputCount: 1,
+        extraInputBytes: extra,
+        withChange: true,
+      }).inputs as TaggedUtxo[];
+    if (mustSpend === undefined) return select(utxos, target, extraInputBytes);
+    const [required, ...others] = this.spendable(utxos, mustSpend);
+    try {
+      return select([required], target, extraInputBytes);
+    } catch (e) {
+      if (!(e instanceof InsufficientFundsError)) throw e;
+    }
+    // 148 bytes more: the required coin's own input, as the SDK counts one.
+    return [required, ...select(others, target - required.value, extraInputBytes + 148n)];
+  }
+
+  /**
    * The most one payment can send: every spendable output in, one output, no
    * change. The fee is the SDK's size estimate plus the 20 bytes of margin
    * buildTx adds to its own, so the real rate never falls below the floor.
@@ -706,8 +799,12 @@ export class WalletService {
    * Funding is gathered ref-safely across all wallet addresses (token-bearing
    * UTXOs are excluded and can never be signed away), each input is signed with
    * its own key, and change returns to the current receive address.
+   *
+   * `mustSpend` is a coin as "<txid>:<vout>". The transaction spends it, and
+   * plan.coin is that same coin: no other payment that spends it can confirm
+   * beside this one.
    */
-  buildPayment(utxos: TaggedUtxo[], to: string, amount: bigint): PaymentPlan {
+  buildPayment(utxos: TaggedUtxo[], to: string, amount: bigint, mustSpend?: string): PaymentPlan {
     if (amount <= 0n) throw new Error("Amount must be greater than zero");
     const check = checkAddress(to, this.network);
     if (!check.ok) throw new Error(check.error);
@@ -717,12 +814,9 @@ export class WalletService {
     // Max spends every spendable output with no change. Coin selection always
     // keeps room for a change output, so it could never reach that amount.
     const sweep = amount === this.maxSendable(utxos);
-    const inputs: TaggedUtxo[] = sweep
-      ? (filterFundingCandidates(utxos) as TaggedUtxo[])
-      : (selectRxdFunding(utxos, amount, feeRate, {
-          baseOutputCount: 1,
-          withChange: true,
-        }).inputs as TaggedUtxo[]);
+    const inputs = sweep
+      ? this.spendable(utxos, mustSpend)
+      : this.selectFunding(utxos, amount, 0n, mustSpend);
 
     const keys = this.signingKeys();
     const wifs = inputs.map((u) => {
@@ -746,6 +840,18 @@ export class WalletService {
       network: this.network,
     });
 
+    const [paidOutput] = new radiantjs.Transaction(built.hex).outputs;
+    const paidTo = this.scriptToAddress(paidOutput.script.toHex());
+    // The address alone does not prove the script: an input's script, a
+    // signature and a public key, reads as an address too.
+    if (paidTo !== destination || paidOutput.script.toHex() !== p2pkhScript(destination)) {
+      throw wrongDestination();
+    }
+    if (BigInt(paidOutput.satoshisBN.toString()) !== amount) {
+      throw new Error("Internal error: the signed payment does not pay the amount entered");
+    }
+    if (!bodyMatchesTxid(built.hex, built.txid)) throw wrongTxid();
+
     const inputValue = inputs.reduce((sum, u) => sum + u.value, 0n);
     const own = this.ownAddresses();
     const outputs = built.outputs.map((o) => {
@@ -758,12 +864,13 @@ export class WalletService {
     return {
       hex: built.hex,
       txid: built.txid,
-      to: destination,
+      to: paidTo,
       amount,
       fee,
       // What the transaction pays back, not coin selection's estimate of it.
       change: paid - amount,
       outputs,
+      coin: coinOf(inputs[0]),
     };
   }
 
@@ -774,8 +881,16 @@ export class WalletService {
    * signed with its own owner's key. The SDK's transferToken signed every
    * input with one key, which gave an invalid transaction as soon as the
    * token, or the fee, sat on another address.
+   *
+   * `mustSpend` is a coin as "<txid>:<vout>". The transaction spends it, as
+   * the first input that pays its fee, and plan.coin is that same coin.
    */
-  buildTokenTransfer(utxos: TaggedUtxo[], token: TokenHolding, to: string): TokenTransferPlan {
+  buildTokenTransfer(
+    utxos: TaggedUtxo[],
+    token: TokenHolding,
+    to: string,
+    mustSpend?: string,
+  ): TokenTransferPlan {
     const check = checkAddress(to, this.network);
     if (!check.ok) throw new Error(check.error);
     const destination = to.trim();
@@ -783,16 +898,12 @@ export class WalletService {
     if (!ref) throw new Error("Internal error: not a token output script");
 
     // Spending an output that carries a ref would burn that token.
-    const funding = filterFundingCandidates(utxos) as TaggedUtxo[];
+    const funding = this.spendable(utxos, mustSpend);
     if (funding.length === 0) {
       throw new Error("No RXD in this wallet to pay the network fee. Receive some RXD first.");
     }
     // The same allowance as the SDK's own transfer: 148 bytes for the token input.
-    const feeInputs = selectRxdFunding(funding, 0n, this.feeRate, {
-      baseOutputCount: 1,
-      extraInputBytes: 148n,
-      withChange: true,
-    }).inputs as TaggedUtxo[];
+    const feeInputs = this.selectFunding(funding, 0n, 148n, mustSpend);
 
     const keys = this.signingKeys();
     const owners = [token.ownerAddress, ...feeInputs.map((u) => u.address)];
@@ -802,6 +913,8 @@ export class WalletService {
       return wif;
     });
 
+    const tokenScript =
+      token.kind === "nft" ? nftScript(destination, ref) : ftScript(destination, ref);
     const built = buildTx({
       address: this.currentAddress.address, // RXD change destination
       wif: wifs,
@@ -814,20 +927,36 @@ export class WalletService {
           script: u.script || undefined,
         })),
       ],
-      outputs: [
-        {
-          script: token.kind === "nft" ? nftScript(destination, ref) : ftScript(destination, ref),
-          value: token.value,
-        },
-      ],
+      outputs: [{ script: tokenScript, value: token.value }],
       addChange: true,
       feeRate: this.feeRate,
       network: this.network,
     });
 
+    const [tokenOutput] = new radiantjs.Transaction(built.hex).outputs;
+    const signedScript: string = tokenOutput.script.toHex();
+    const { addressHash } =
+      token.kind === "nft" ? parseNftScript(signedScript) : parseFtScript(signedScript);
+    const paidTo = this.scriptToAddress(`76a914${addressHash}88ac`);
+    if (
+      paidTo !== destination ||
+      signedScript !== tokenScript ||
+      BigInt(tokenOutput.satoshisBN.toString()) !== token.value
+    ) {
+      throw wrongDestination();
+    }
+    if (!bodyMatchesTxid(built.hex, built.txid)) throw wrongTxid();
+
     const inputValue = token.value + feeInputs.reduce((sum, u) => sum + u.value, 0n);
     const paid = built.outputs.reduce((sum, o) => sum + o.value, 0n);
-    return { hex: built.hex, txid: built.txid, to: destination, fee: inputValue - paid, token };
+    return {
+      hex: built.hex,
+      txid: built.txid,
+      to: paidTo,
+      fee: inputValue - paid,
+      token,
+      coin: coinOf(feeInputs[0]),
+    };
   }
 
   /**
@@ -837,9 +966,11 @@ export class WalletService {
    * never matched it). Any other failure is thrown: the payment may still have
    * reached the network, so the caller keeps its txid and asks paymentKnown
    * before another payment is built, or the next refresh's change could pay
-   * twice.
+   * twice. Nothing is sent before the server has shown it serves this wallet's
+   * chain.
    */
   async broadcastPayment(plan: { hex: string; txid: string }): Promise<string> {
+    await this.provenChain();
     let reply: unknown;
     try {
       reply = await this.client.broadcastTx(plan.hex);
@@ -860,9 +991,11 @@ export class WalletService {
   /**
    * Whether a payment whose broadcast failed reached the network: true when
    * the server has it, false when it has never seen it. Throws when that
-   * cannot be told, and the payment then stays unsettled.
+   * cannot be told, and the payment then stays unsettled. A server on another
+   * chain has never seen it either, so the chain is checked first.
    */
   async paymentKnown(txid: string): Promise<boolean> {
+    await this.provenChain();
     let raw: unknown;
     try {
       raw = await this.client.request("blockchain.transaction.get", txid);

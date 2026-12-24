@@ -25,7 +25,7 @@ afterEach(cleanup);
 
 function setApp(overrides: Record<string, unknown> = {}) {
   app.current = {
-    settings: { network: "mainnet", customEndpoint: "", receiveIndex: 0, autoLockMinutes: 15 },
+    settings: { network: "mainnet", customEndpoint: "", receiveIndex: 0, autoLockMinutes: 15, nameLookups: true },
     updateSettings: vi.fn(),
     revealMnemonic: vi.fn(async () => TEST_MNEMONIC),
     changePassword: vi.fn(),
@@ -74,5 +74,35 @@ describe("Settings", () => {
     fireEvent.click(screen.getByText("Testnet"));
     expect(screen.getByPlaceholderText("wss://host:port")).toBeTruthy();
     expect(screen.queryByText(/^default:/)).toBeNull();
+  });
+
+  it("says in About which servers the wallet talks to", () => {
+    setApp();
+    render(<SettingsView />);
+    expect(screen.getByText(/Your recovery phrase is encrypted/).textContent).toContain(
+      "The wallet talks to ElectrumX servers, and to two name servers when it looks up a .rxd name; no keys ever leave the app.",
+    );
+  });
+
+  it("turns name lookups off and on from the Names section", () => {
+    const updateSettings = vi.fn();
+    setApp({ updateSettings });
+    const view = render(<SettingsView />);
+    const box = () => screen.getByLabelText("Look up .rxd names") as HTMLInputElement;
+    expect(screen.getByText("Names", { selector: "h2" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "On: a name you enter is looked up at rxdexplorer.com and radiantcore.org. Each sees the name and this computer's IP address. Off: names are not looked up, and you paste an address instead.",
+      ),
+    ).toBeTruthy();
+    expect(box().checked).toBe(true);
+    fireEvent.click(box());
+    expect(updateSettings).toHaveBeenLastCalledWith({ nameLookups: false });
+
+    setApp({ updateSettings, settings: { ...(app.current.settings as object), nameLookups: false } });
+    view.rerender(<SettingsView />);
+    expect(box().checked).toBe(false);
+    fireEvent.click(box());
+    expect(updateSettings).toHaveBeenLastCalledWith({ nameLookups: true });
   });
 });
