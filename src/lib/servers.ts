@@ -77,7 +77,8 @@ function operatorBehind(network: NetworkName, endpoint: string): string | undefi
   if (listed) return listed;
   let host: string;
   try {
-    host = new URL(canonicalServerUrl(endpoint)).hostname;
+    // A final dot is another spelling of the same host.
+    host = new URL(canonicalServerUrl(endpoint)).hostname.replace(/\.$/, "");
   } catch {
     return undefined;
   }
