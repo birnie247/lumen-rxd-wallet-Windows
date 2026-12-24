@@ -164,8 +164,9 @@ const webpLossless = (width: number, height: number) =>
 /** A JPEG segment: its marker, its length, its data. */
 const segment = (marker: number, data: ArrayLike<number>) =>
   Uint8Array.of(0xff, marker, ...big(data.length + 2, 2), ...Array.from(data));
-const frame = (marker: number, width: number, height: number) =>
-  segment(marker, [8, ...big(height, 2), ...big(width, 2)]);
+/** A frame header for a picture of three components (colour) or one (grey), three bytes each. */
+const frame = (marker: number, width: number, height: number, components = 3) =>
+  segment(marker, [8, ...big(height, 2), ...big(width, 2), components, ...Array(3 * components).fill(1)]);
 /** A JPEG of these parts, up to the marker its picture data begins with. */
 const jpeg = (...parts: ArrayLike<number>[]) =>
   Uint8Array.from([0xff, 0xd8, ...parts.flatMap((part) => Array.from(part)), 0xff, 0xda]);
@@ -231,6 +232,27 @@ describe("pixelSize", () => {
       expect(pixelSize(jpeg(start, quantization, picture, huffman), "jpeg")).toEqual(screen);
       expect(pixelSize(jpeg(start, picture, quantization, huffman, restart), "jpeg")).toEqual(screen);
     }
+  });
+
+  it("reads a grey JPEG's size", () => {
+    expect(pixelSize(jpeg(frame(0xc0, 3840, 2160, 1)), "jpeg")).toEqual(screen);
+  });
+
+  it("finds no size in a JPEG whose frame header is shorter than its format defines", () => {
+    const whole = frame(0xc0, 100, 100); // its length is 17
+    for (let length = 2; length < 17; length++) {
+      const cut = whole.slice(0, 2 + length);
+      cut[3] = length;
+      // The picture data begins right after it, with bytes that could pass for the rest of a size.
+      const bytes = jpeg(cut, [0xff, 0xda], Array(20).fill(1));
+      expect(pixelSize(bytes, "jpeg"), `length ${length}`).toBeNull();
+    }
+  });
+
+  it("finds no size in a JPEG whose frame header is longer than its format defines", () => {
+    const long = Uint8Array.of(...frame(0xc0, 100, 100), 0, 0, 0);
+    long[3] = 20;
+    expect(pixelSize(jpeg(long), "jpeg")).toBeNull();
   });
 
   it("finds no size in a JPEG with two frame headers", () => {

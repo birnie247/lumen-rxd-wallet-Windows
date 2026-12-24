@@ -64,6 +64,8 @@ function jpegSize(view: DataView): Size | null {
     if (marker === 0xda) return size; // the picture data begins
     if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
       if (size) return null;
+      // Its length: 8 bytes, and 3 for each component. Any other, and the size may not be its own bytes.
+      if (view.getUint16(at + 2) !== 8 + 3 * view.getUint8(at + 9)) return null;
       size = { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
     } else if (!besideFrame(marker)) {
       return null;
