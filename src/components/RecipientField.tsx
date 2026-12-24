@@ -28,6 +28,8 @@ export interface RecipientControl {
    * it was and returns the reader's reason.
    */
   offer: (text: string) => string | null;
+  /** How many times the field has changed: tells a slow read that newer input has taken over. */
+  edits: () => number;
   state: RecipientState;
   /** The address a payment may be built to now, else null. */
   address: string | null;
@@ -150,6 +152,7 @@ export function useRecipient(options: {
       this.setText(value);
       return null;
     },
+    edits: () => editsRef.current,
     state,
     address,
     payingName: address && state.kind === "name" ? state.name : null,
@@ -191,13 +194,16 @@ export function RecipientField({ control, label = "Recipient" }: { control: Reci
     if (reading) return;
     setReading(true);
     setPictureError(null);
+    const edits = control.edits();
     const read = await readQrFromImage(picture);
+    setReading(false);
+    // The field was edited while the picture was read: the newer input wins.
+    if (latest.current.edits() !== edits) return;
     const reason = read.ok ? latest.current.offer(read.text) : read.reason;
     if (reason !== null) {
       if (otherText) latest.current.setText(otherText);
       else setPictureError(reason);
     }
-    setReading(false);
   }
 
   function onPaste(e: ClipboardEvent<HTMLInputElement>) {

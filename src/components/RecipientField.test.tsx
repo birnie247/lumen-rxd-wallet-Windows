@@ -455,6 +455,36 @@ describe("a picture of a QR code", () => {
     expect(button().disabled).toBe(false);
   });
 
+  it.each([
+    ["an address", says(ADDRESS)],
+    ["no code", noCode],
+  ])("drops a picture's answer when the field was edited while it was read: %s", async (_, read) => {
+    let answer!: (read: QrRead) => void;
+    readPicture.mockReturnValue(new Promise((r) => (answer = r)));
+    show();
+    await choose(picture());
+    type(SECOND_ADDRESS);
+    await act(async () => answer(read));
+    expect(input().value).toBe(SECOND_ADDRESS);
+    expect(page()).toBe("RecipientQR picture");
+    expect(button().disabled).toBe(false);
+  });
+
+  it.each([
+    ["an address", says(ADDRESS)],
+    ["no code", noCode],
+  ])("drops a pasted picture and its text when the field was edited while it was read: %s", async (_, read) => {
+    let answer!: (read: QrRead) => void;
+    readPicture.mockReturnValue(new Promise((r) => (answer = r)));
+    show();
+    await paste([picture()], "ryan.rxd");
+    type(SECOND_ADDRESS);
+    await act(async () => answer(read));
+    expect(input().value).toBe(SECOND_ADDRESS);
+    expect(page()).toBe("RecipientQR picture");
+    expect(button().disabled).toBe(false);
+  });
+
   it("can read the same file twice in a row", async () => {
     readPicture.mockResolvedValue(noCode);
     show();
