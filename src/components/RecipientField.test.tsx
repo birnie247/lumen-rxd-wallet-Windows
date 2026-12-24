@@ -168,6 +168,15 @@ describe("what the field says", () => {
     expect(control.address).toBeNull();
   });
 
+  it("lets a long name wrap inside its note", async () => {
+    resolve.mockResolvedValue({ status: "notfound" });
+    show();
+    const name = `${"a".repeat(63)}.rxd`;
+    await lookUp(name);
+    const { classList } = screen.getByText(`No one has registered ${name}`);
+    expect([...classList]).toEqual(expect.arrayContaining(["min-w-0", "wrap-anywhere"]));
+  });
+
   it("warns about a name in its grace period", async () => {
     resolve.mockResolvedValue(agreed(ADDRESS, { inGrace: true }));
     show();
