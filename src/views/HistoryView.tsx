@@ -14,7 +14,7 @@ import {
   RefreshIcon,
 } from "../components/ui";
 import { openExternal, explorerTxUrl } from "../lib/explorer";
-import { passedOver } from "./ChainProof";
+import { aboveTip, passedOver } from "./ChainProof";
 
 export function HistoryView() {
   const { scan, settings } = useApp();
@@ -38,9 +38,19 @@ export function HistoryView() {
 }
 
 export function HistoryRow({ item, network }: { item: HistoryItem; network: NetworkName }) {
-  const { chain } = useApp();
+  const { chain, scan } = useApp();
   // How far under the checked tip the row was: a proof in the newest blocks is a weak one.
   const depth = chain?.ok ? chain.tip - item.height + 1 : null;
+  // Why no proof was asked for this row though it is new enough for one; null when that is
+  // not so. Only on mainnet, where rows are checked at all.
+  const notChecked =
+    network !== "mainnet"
+      ? null
+      : passedOver(item)
+        ? "This payment could not be read in full, so no proof was asked for it."
+        : aboveTip(scan?.history ?? [], chain).some((row) => row.txid === item.txid)
+          ? "This payment is listed in a block the checked chain does not reach yet, so no proof could be asked for it."
+          : null;
   const incoming = item.direction === "received";
   const outgoing = item.direction === "sent";
   const amount = item.net < 0n ? -item.net : item.net;
@@ -95,11 +105,10 @@ export function HistoryRow({ item, network }: { item: HistoryItem; network: Netw
               not proven
             </span>
           )}
-          {/* Only where rows are checked at all. */}
-          {network === "mainnet" && passedOver(item) && (
+          {notChecked && (
             <span
               className="inline-flex items-center gap-1 rounded-full bg-warn/15 px-2 py-0.5 text-[10.5px] font-semibold text-warn"
-              title="This payment could not be read in full, so no proof was asked for it."
+              title={notChecked}
             >
               <AlertIcon size={11} />
               not checked

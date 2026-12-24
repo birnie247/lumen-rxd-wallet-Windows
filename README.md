@@ -271,6 +271,7 @@ Known limits of the chain proof:
 - With no second operator reachable, nothing is shown as verified.
 - Tokens are not proven.
 - A payment whose earlier transactions the server does not hand over cannot be checked; it is marked "not checked".
+- A payment the server lists in a block above the chain it handed over cannot be checked until the chain reaches that block; it is marked "not checked".
 
 ### Password policy (NIST SP 800-63B §5.1.1)
 

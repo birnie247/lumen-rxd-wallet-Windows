@@ -20,6 +20,17 @@ export function passedOver(row: HistoryItem): boolean {
   return row.height >= CHECKPOINT.height && !row.bound;
 }
 
+/**
+ * The payments a proof would be asked for that the server lists above the tip
+ * of a chain that passed, so that none could be asked: the chain it handed over
+ * does not reach their block. A server could keep a payment there for as long
+ * as it likes, so such a row is marked "not checked" and counted as well.
+ */
+export function aboveTip(history: HistoryItem[], chain: ChainResult | null): HistoryItem[] {
+  if (!chain?.ok) return [];
+  return proofCandidates(history).filter((row) => row.verified === undefined && row.height > chain.tip);
+}
+
 /** What the chain check found, in one sentence; null before a check has finished. */
 export function chainSentence({
   chain,
@@ -44,10 +55,17 @@ export function chainSentence({
       : unread === 1
         ? " 1 confirmed payment could not be read in full and was not checked."
         : ` ${unread} confirmed payments could not be read in full and were not checked.`;
+  const above = aboveTip(history, chain).length;
+  const unreached =
+    above === 0
+      ? ""
+      : above === 1
+        ? " 1 confirmed payment is listed in a block the checked chain does not reach yet and was not checked."
+        : ` ${above} confirmed payments are listed in blocks the checked chain does not reach yet and were not checked.`;
   const balance = "Your balance is what the server reports; it is not proven.";
   // Under "Not verified": what failed comes first, not what passed.
   if (proofs && proofs.proven < proofs.checked) {
-    return `${count}. The chain itself is verified to block ${block}.${unchecked} ${balance}`;
+    return `${count}. The chain itself is verified to block ${block}.${unchecked}${unreached} ${balance}`;
   }
   // "Not proven yet" alone would sound as if a check were still to come. It is for
   // a payment that confirmed since the last one, but not for those too old to check.
@@ -55,7 +73,7 @@ export function chainSentence({
     proofs?.checked === 0 && confirmed > 0 && proofCandidates(history).length === 0
       ? " None of your confirmed payments could be checked on this computer."
       : "";
-  return `Chain verified to block ${block} — ${count}.${none}${unchecked} ${balance}`;
+  return `Chain verified to block ${block} — ${count}.${none}${unchecked}${unreached} ${balance}`;
 }
 
 /** The line in the balance card. Its "Details" opens the dialog. */

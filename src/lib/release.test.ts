@@ -70,6 +70,7 @@ it("tells users what is proven, what is compared and what is still the server's 
     "\n- With no second operator reachable, nothing is shown as verified.\n",
     "\n- Tokens are not proven.\n",
     "\n- A payment whose earlier transactions the server does not hand over cannot be checked; it is marked \"not checked\".\n",
+    "\n- A payment the server lists in a block above the chain it handed over cannot be checked until the chain reaches that block; it is marked \"not checked\".\n",
   ]) {
     expect(readme).toContain(text);
   }

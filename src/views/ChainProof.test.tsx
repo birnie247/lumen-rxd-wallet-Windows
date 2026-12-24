@@ -144,6 +144,30 @@ describe("chainSentence", () => {
     );
   });
 
+  it("says, last before the sentence about the balance, how many confirmed payments are listed above the checked tip", () => {
+    const one = [row(512_341), ...recent];
+    expect(chainSentence({ chain: passed, proofs: { checked: 3, proven: 3 }, history: one })).toBe(
+      `Chain verified to block 512,340 — 3 of 3 confirmed transactions proven (newest 3 checked). 1 confirmed payment is listed in a block the checked chain does not reach yet and was not checked. ${BALANCE}`,
+    );
+    // After the sentence about those that could not be read, and under a proof that failed as well.
+    const more = [row(512_342), row(512_341), unread(512_341), ...recent];
+    expect(chainSentence({ chain: passed, proofs: { checked: 3, proven: 2 }, history: more })).toBe(
+      `2 of 3 confirmed transactions proven (newest 3 checked). The chain itself is verified to block 512,340. 1 confirmed payment could not be read in full and was not checked. 2 confirmed payments are listed in blocks the checked chain does not reach yet and were not checked. ${BALANCE}`,
+    );
+  });
+
+  it("counts as above the tip no payment in the checked tip's block or below it, none a proof would not be asked for, and none when the chain failed", () => {
+    const waiting = [row(512_340), row(512_339)];
+    expect(chainSentence({ chain: passed, proofs: { checked: 0, proven: 0 }, history: waiting })).toBe(
+      `Chain verified to block 512,340 — transactions not proven yet. ${BALANCE}`,
+    );
+    const nine = Array.from({ length: 9 }, (_, i) => row(512_349 - i));
+    expect(chainSentence({ chain: passed, proofs: { checked: 0, proven: 0 }, history: nine })).toBe(
+      `Chain verified to block 512,340 — transactions not proven yet. 8 confirmed payments are listed in blocks the checked chain does not reach yet and were not checked. ${BALANCE}`,
+    );
+    expect(chainSentence({ chain: failed, proofs: null, history: [row(512_341)] })).toBe(FAILED_SENTENCE);
+  });
+
   it("counts no payment as not checked that is unconfirmed or older than the pinned block, nor any when the chain failed", () => {
     const history = [unread(0), ...recent, unread(CHECKPOINT.height - 1)];
     expect(chainSentence({ chain: passed, proofs: { checked: 3, proven: 3 }, history })).toBe(
