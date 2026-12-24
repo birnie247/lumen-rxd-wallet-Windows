@@ -155,6 +155,11 @@ export function tokenScriptHashesFor(address: string): { kind: "nft" | "ft"; has
   }));
 }
 
+/** The builder gave another ID than the signed transaction has. */
+function wrongTxid(): Error {
+  return new Error("Internal error: the signed payment's ID does not match its bytes");
+}
+
 /** The signed transaction does not send what was asked, where it was asked. */
 function wrongDestination(): Error {
   return new Error("Internal error: the signed transaction does not pay the address entered");
@@ -837,7 +842,15 @@ export class WalletService {
 
     const [paidOutput] = new radiantjs.Transaction(built.hex).outputs;
     const paidTo = this.scriptToAddress(paidOutput.script.toHex());
-    if (paidTo !== destination) throw wrongDestination();
+    // The address alone does not prove the script: an input's script, a
+    // signature and a public key, reads as an address too.
+    if (paidTo !== destination || paidOutput.script.toHex() !== p2pkhScript(destination)) {
+      throw wrongDestination();
+    }
+    if (BigInt(paidOutput.satoshisBN.toString()) !== amount) {
+      throw new Error("Internal error: the signed payment does not pay the amount entered");
+    }
+    if (!bodyMatchesTxid(built.hex, built.txid)) throw wrongTxid();
 
     const inputValue = inputs.reduce((sum, u) => sum + u.value, 0n);
     const own = this.ownAddresses();
@@ -926,12 +939,13 @@ export class WalletService {
       token.kind === "nft" ? parseNftScript(signedScript) : parseFtScript(signedScript);
     const paidTo = this.scriptToAddress(`76a914${addressHash}88ac`);
     if (
-      !paidTo ||
+      paidTo !== destination ||
       signedScript !== tokenScript ||
       BigInt(tokenOutput.satoshisBN.toString()) !== token.value
     ) {
       throw wrongDestination();
     }
+    if (!bodyMatchesTxid(built.hex, built.txid)) throw wrongTxid();
 
     const inputValue = token.value + feeInputs.reduce((sum, u) => sum + u.value, 0n);
     const paid = built.outputs.reduce((sum, o) => sum + o.value, 0n);
