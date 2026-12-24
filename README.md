@@ -37,6 +37,7 @@ uploads your seed, and the webview is locked down with a strict CSP.
 **Sending & receiving**
 - QR code + copy for any receive address
 - Send RXD to an address, a `.rxd` name or a `radiant:` link. A name is looked up at two servers, which must agree.
+- Shows the `.rxd` names your wallet holds, as a way to be paid.
 - Every RXD or token payment is reviewed, then confirmed with the wallet password
 - Ref-safe UTXO selection — token-bearing UTXOs are never spent as funding,
   so Glyph assets cannot be burned by accident
@@ -250,6 +251,10 @@ Properties:
 **The default server is the maintainer's own.** `rxdexplorer.com` is run by the author of this wallet. A wallet on the default server shows that server its addresses and its IP address, as any ElectrumX server sees them. If you would rather use another operator, enter its server in Settings, under Network & server.
 
 A `.rxd` name you type or paste is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your computer's IP address. Nothing else about your wallet is sent with the lookup. Turning off name lookups in Settings stops this.
+
+**The names your wallet holds.** With "Show my names" on, the wallet asks `rxdexplorer.com`, after unlocking and again from time to time while you use it, which names your used addresses and your current receive address hold, so that server sees those addresses together. Each name found is then checked with `rxdexplorer.com` and `radiantcore.org`, so both see which names your wallet holds. It is on from the start only when the wallet already uses the `rxdexplorer.com` server; on any other server it is off until you turn it on. Nothing about names is saved on this computer.
+
+Known limits: at most 100 addresses are asked about and at most 20 names are confirmed each time. An address that has never received anything except a name, and is not the current receive address, may not be asked. Anyone can send a name to your wallet, and it is then listed: hand out only a name you registered yourself. A recovery phrase can be opened under two address sets (coin type 512 or 0); only the set the wallet uses is checked.
 
 ### Password policy (NIST SP 800-63B §5.1.1)
 

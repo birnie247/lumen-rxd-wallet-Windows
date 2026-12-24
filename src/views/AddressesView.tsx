@@ -1,9 +1,11 @@
-/** All derived receive addresses with per-address activity. */
-import { useState } from "react";
+/** The names this wallet holds, and all derived receive addresses with per-address activity. */
+import { useEffect, useState } from "react";
 import { useApp } from "../state/AppContext";
 import { fmtRxd } from "../lib/format";
+import { formatDate } from "../components/RecipientField";
 import { CopyButton, ExternalIcon, PlusIcon } from "../components/ui";
 import { explorerAddressUrl, openExternal } from "../lib/explorer";
+import { hasEnded, type OwnName } from "../lib/ownNames";
 import { QrModal } from "./QrModal";
 
 interface AddressRow {
@@ -13,8 +15,10 @@ interface AddressRow {
 }
 
 export function AddressesView() {
-  const { scan, addresses, settings, newAddress } = useApp();
+  const { scan, addresses, settings, newAddress, ownNames, checkOwnNames } = useApp();
   const [qr, setQr] = useState<AddressRow | null>(null);
+  // Once, when the page opens: a check can send the wallet's addresses to a server.
+  useEffect(() => checkOwnNames(), [checkOwnNames]);
   if (!addresses || !scan) return null;
 
   return (
@@ -33,6 +37,8 @@ export function AddressesView() {
           New address
         </button>
       </div>
+
+      {ownNames.length > 0 && <YourNames names={ownNames} />}
 
       <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-card">
         {addresses.map((a) => {
@@ -95,5 +101,56 @@ export function AddressesView() {
         />
       )}
     </div>
+  );
+}
+
+/** What to say under a name that has expired, or will within 30 days. */
+function expiryWarning(name: OwnName & { paysYou: true }): string | null {
+  if (hasEnded(name)) return "This name's registration has ended.";
+  if (name.inGrace) return "This name has expired and is in its 30 day grace period.";
+  if (name.expires === undefined) return null;
+  const days = Math.floor((name.expires - Date.now() / 1000) / 86_400);
+  if (days >= 30) return null;
+  const when = days <= 0 ? "today" : `in ${days} day${days === 1 ? "" : "s"}`;
+  return `Expires ${when}. Lumen cannot renew names yet.`;
+}
+
+function YourNames({ names }: { names: OwnName[] }) {
+  const paying = names.filter((n) => n.paysYou);
+  const elsewhere = names.filter((n) => !n.paysYou);
+  return (
+    <section className="rounded-xl border border-line bg-card px-4 py-3">
+      <h2 className="mb-2 text-[14px] font-semibold">Your names</h2>
+      <div className="divide-y divide-line">
+        {paying.map((n) => {
+          const warning = expiryWarning(n);
+          return (
+            <div key={n.name} className="flex items-center gap-3 py-2.5">
+              <div className="min-w-0 flex-1 text-[12px] text-muted">
+                <div className="break-all text-[13.5px] font-semibold text-text">{n.name}</div>
+                <div>
+                  Pays <span className="break-all font-mono text-text">{n.address}</span>, an address in this wallet
+                </div>
+                {n.expires !== undefined && <div>{`Registered until ${formatDate(n.expires)}`}</div>}
+                {warning && <div className="text-warn">{warning}</div>}
+              </div>
+              {!hasEnded(n) && <CopyButton text={n.name} />}
+            </div>
+          );
+        })}
+        {paying.length > 0 && (
+          <div className="space-y-1 py-2.5 text-[12px] leading-relaxed text-muted">
+            <p>A name always pays the same address, so people who pay it can see each other's payments.</p>
+            <p>Anyone can send a name to your wallet. Hand out only a name you registered yourself.</p>
+          </div>
+        )}
+        {elsewhere.map((n) => (
+          <p key={n.name} className="break-words py-2.5 text-[12px] leading-relaxed text-faint">
+            You hold {n.name}, but it pays <span className="break-all font-mono">{n.address}</span>, which is not in
+            this wallet. Payments to it do not arrive here.
+          </p>
+        ))}
+      </div>
+    </section>
   );
 }

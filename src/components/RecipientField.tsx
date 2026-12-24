@@ -149,7 +149,7 @@ export function useRecipient(options: {
 }
 
 /** "14 March 2028", whatever the computer's locale: the rest of the app is in English. */
-function formatDate(seconds: number): string {
+export function formatDate(seconds: number): string {
   return new Date(seconds * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 }
 
