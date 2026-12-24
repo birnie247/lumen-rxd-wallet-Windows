@@ -37,6 +37,7 @@ uploads your seed, and the webview is locked down with a strict CSP.
 **Sending & receiving**
 - QR code + copy for any receive address
 - Send RXD to an address, a `.rxd` name or a `radiant:` link. A name is looked up at two servers. When they disagree the name is not used; when only one answers, the wallet says so and asks before it uses that answer.
+- Shows the `.rxd` names your wallet holds, as a way to be paid.
 - Every RXD or token payment is reviewed, then confirmed with the wallet password
 - Ref-safe UTXO selection — token-bearing UTXOs are never spent as funding,
   so Glyph assets cannot be burned by accident
@@ -224,7 +225,7 @@ Keys inside it:
   coin type, encrypted with a key derived from your password
   (PBKDF2-SHA256, 600,000 iterations, AES-256-GCM with a random IV)
 - `settings` — network, custom endpoint, current receive index, auto-lock,
-  name lookups
+  name lookups, "Show my names"
 - `unsettledPayment` — per wallet and chain, the payments sent with no clear
   answer yet: the wallet's first receive address, the payment IDs and the coin
   they spend. It is not encrypted: all of it is public on the chain, but it
@@ -255,6 +256,10 @@ Properties:
 **The default server is the maintainer's own.** `rxdexplorer.com` is run by the author of this wallet. A wallet on the default server shows that server its addresses and its IP address, as any ElectrumX server sees them. If you would rather use another operator, enter its server in Settings, under Network & server.
 
 A `.rxd` name you type or paste is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your computer's IP address. Nothing else about your wallet is sent with the lookup. Turning off name lookups in Settings stops this.
+
+**The names your wallet holds.** With "Show my names" on, the wallet asks `rxdexplorer.com`, after unlocking and again from time to time while you use it, which names your used addresses and your current receive address hold, so that server sees those addresses together. Each name found is then checked with `rxdexplorer.com` and `radiantcore.org`, so both see which names your wallet holds. It is on from the start only when the wallet already uses the `rxdexplorer.com` server; on any other server it is off until you turn it on. Nothing about names is saved on this computer.
+
+Known limits: at most 100 addresses are asked about and at most 20 names are confirmed each time. An address that has never received anything except a name, and is not the current receive address, may not be asked. Anyone can send a name to your wallet, and it is then listed: hand out only a name you registered yourself. A recovery phrase can be opened under two address sets (coin type 512 or 0); only the set the wallet uses is checked.
 
 **A payment with no clear answer.** Every payment is written down before it is sent and kept until the wallet knows what became of it. When the server never answers, a later "never seen" is not taken at its word: the next payment has to spend the same coin, so only one of the two can ever confirm. While the wallet cannot tell which of them the network took, or the server does not know that coin yet, it asks you to wait and try again. If the server still does not know the coin after a day, the wallet lets the earlier payment go.
 

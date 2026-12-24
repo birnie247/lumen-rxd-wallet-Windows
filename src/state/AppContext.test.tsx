@@ -62,7 +62,7 @@ vi.mock("../lib/walletService", () => ({
 }));
 
 import { AppProvider, useApp } from "./AppContext";
-import { loadSettings } from "../lib/store";
+import { loadSettings, saveKey, VAULT_KEY } from "../lib/store";
 
 afterEach(() => {
   cleanup();
@@ -78,6 +78,7 @@ const result = (n: bigint) => ({
   perAddress: {},
   listed: [],
   listedConfirmed: [],
+  walletAddresses: [],
 });
 
 async function mount() {
@@ -209,5 +210,20 @@ describe("erasing the wallet", () => {
     expect(api.current.phase).toBe("setup");
     expect((await loadSettings()).nameLookups).toBe(false);
     expect(api.current.settings.nameLookups).toBe(false);
+  });
+
+  it("keeps 'Show my names' off, and forgets on, when the wallet is erased", async () => {
+    for (const [chosen, kept] of [
+      [false, false],
+      [true, null],
+    ]) {
+      await saveKey(VAULT_KEY, { v: 1 }); // an earlier erase removed it
+      const api = await mount();
+      await act(() => api.current.updateSettings({ showMyNames: chosen }));
+      await act(() => api.current.erase());
+      expect((await loadSettings()).showMyNames).toBe(kept);
+      expect(api.current.settings.showMyNames).toBe(kept);
+      cleanup();
+    }
   });
 });

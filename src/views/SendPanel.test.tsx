@@ -22,7 +22,7 @@ import { SendPanel } from "./SendPanel";
 
 function setApp(overrides: Record<string, unknown> = {}) {
   app.current = {
-    scan: { utxos: [{ value: 100_000_000n }] },
+    scan: { utxos: [{ value: 100_000_000n }], walletAddresses: [] },
     settings: { network: "mainnet", nameLookups: true },
     maxSendable: 0n,
     prepareSend: vi.fn(),

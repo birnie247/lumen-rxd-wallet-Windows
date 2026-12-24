@@ -136,6 +136,7 @@ const scanOf = (utxos: unknown[] = [], listed: string[] = [], inBlock: string[] 
   perAddress: {},
   listed,
   listedConfirmed: inBlock,
+  walletAddresses: [],
 });
 const wentOut = (txid: string) =>
   `Your previous payment went out after all (transaction ${txid}). Check your balance before sending again.`;

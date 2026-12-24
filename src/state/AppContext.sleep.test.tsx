@@ -27,6 +27,7 @@ vi.mock("../lib/walletService", () => ({
         perAddress: {},
         listed: [],
         listedConfirmed: [],
+        walletAddresses: [],
       };
     }
     async probeForUsedAddresses() {

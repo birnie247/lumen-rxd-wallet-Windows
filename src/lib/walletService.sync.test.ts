@@ -74,6 +74,121 @@ describe("addresses beyond the receive index", () => {
   });
 });
 
+describe("the wallet's own addresses", () => {
+  /** Serve one transaction in the history of each of `keys` (addresses or scripthashes). */
+  function historyOn(svc: WalletService, keys: string[]) {
+    return vi
+      .spyOn(svc.client, "getHistory")
+      .mockImplementation(async (key: string) =>
+        keys.includes(key) ? [{ tx_hash: "aa".repeat(32), height: 5 }] : [],
+      );
+  }
+
+  it("lists the wallet's addresses with their chain, index and use", async () => {
+    const svc = makeWallet(1);
+    quietServer(svc);
+    const [receive0, receive1] = svc.hd.deriveRange(0, 2, 0);
+    const [change0] = svc.hd.deriveRange(0, 1, 1);
+    historyOn(svc, [receive0.address, change0.address]);
+    const { walletAddresses } = await svc.scan();
+    expect(walletAddresses).toEqual(
+      expect.arrayContaining([
+        { address: receive0.address, change: 0, index: 0, used: true },
+        { address: receive1.address, change: 0, index: 1, used: false },
+        { address: change0.address, change: 1, index: 0, used: true },
+      ]),
+    );
+  });
+
+  it("lists the unused addresses the gap walk looked at, and asks nothing more about them", async () => {
+    const svc = makeWallet(1);
+    quietServer(svc);
+    // The walk reads receive #0 to #39 (#0 is used, so one more batch) and change #0 to #19.
+    const receive = svc.hd.deriveRange(0, 40, 0);
+    const change = svc.hd.deriveRange(0, 20, 1);
+    const history = historyOn(svc, [receive[0].address]);
+    const scan = await svc.scan();
+    await svc.subscribe(() => {});
+
+    const tokenHashes = (address: string) => tokenScriptHashesFor(address).map((t) => t.hash);
+    const sorted = (keys: unknown[]) => [...keys].sort();
+    const asked = (fn: unknown) => sorted(vi.mocked(fn as typeof svc.client.getHistory).mock.calls.map(([k]) => k));
+    // Fetched and subscribed to: the used address and the window up to the receive index.
+    const fetched = [receive[0], receive[1], change[0], change[1]].map((k) => k.address);
+    expect(asked(svc.client.getBalance)).toEqual(sorted(fetched));
+    expect(asked(svc.client.listUnspent)).toEqual(
+      sorted(fetched.flatMap((a) => [a, ...tokenHashes(a)])),
+    );
+    expect(sorted(history.mock.calls.map(([k]) => k))).toEqual(
+      sorted([
+        ...[...receive, ...change].flatMap((k) => [k.address, ...tokenHashes(k.address)]),
+        ...fetched,
+      ]),
+    );
+    const subscribed = vi
+      .mocked(svc.client.request)
+      .mock.calls.filter(([method]) => method === "blockchain.scripthash.subscribe")
+      .map(([, hash]) => hash);
+    expect(sorted(subscribed)).toEqual(
+      sorted(fetched.flatMap((a) => [scriptHash(p2pkhScript(a)), ...tokenHashes(a)])),
+    );
+    expect(sorted(Object.keys(scan.perAddress))).toEqual(sorted(fetched));
+
+    expect(scan.walletAddresses).toEqual(
+      [...receive, ...change].map((k) => ({
+        address: k.address,
+        change: k.change,
+        index: k.index,
+        used: k.address === receive[0].address,
+      })),
+    );
+  });
+
+  it("counts an address with only token history as used", async () => {
+    const svc = makeWallet();
+    quietServer(svc);
+    const [, , key] = svc.hd.deriveRange(0, 3, 0);
+    historyOn(svc, [tokenScriptHashesFor(key.address)[0].hash]);
+    const { walletAddresses } = await svc.scan();
+    expect(walletAddresses).toContainEqual({ address: key.address, change: 0, index: 2, used: true });
+  });
+
+  it("lists an address up to the receive index that the gap walk did not reach", async () => {
+    const svc = makeWallet(25);
+    quietServer(svc);
+    const [receive24, receive25] = svc.hd.deriveRange(24, 2, 0);
+    historyOn(svc, [receive24.address]);
+    const { walletAddresses } = await svc.scan();
+    expect(walletAddresses).toContainEqual({ address: receive24.address, change: 0, index: 24, used: true });
+    expect(walletAddresses).toContainEqual({ address: receive25.address, change: 0, index: 25, used: false });
+  });
+
+  it("lists each address once", async () => {
+    const svc = makeWallet(25);
+    quietServer(svc);
+    historyOn(svc, [svc.addresses[0].address]);
+    const { walletAddresses } = await svc.scan();
+    // Receive #0 to #39 from the walk; change #0 to #19 from the walk and #20 to #25 from the window.
+    expect(walletAddresses).toHaveLength(66);
+    expect(new Set(walletAddresses.map((a) => a.address)).size).toBe(66);
+  });
+
+  it("carries no key", async () => {
+    const svc = makeWallet(25);
+    quietServer(svc);
+    historyOn(svc, [svc.addresses[0].address]);
+    const { walletAddresses } = await svc.scan();
+    const text = JSON.stringify(walletAddresses);
+    expect(text).toContain(svc.addresses[0].address);
+    for (const key of [...svc.hd.deriveRange(0, 40, 0), ...svc.hd.deriveRange(0, 40, 1)]) {
+      expect(text).not.toContain(key.wif);
+    }
+    for (const a of walletAddresses) {
+      expect(Object.keys(a).sort()).toEqual(["address", "change", "index", "used"]);
+    }
+  });
+});
+
 describe("unconfirmed rows", () => {
   it("lists unconfirmed transactions first", async () => {
     const svc = makeWallet();

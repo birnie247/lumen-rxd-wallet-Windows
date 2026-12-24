@@ -115,6 +115,16 @@ export interface PerAddress {
   txCount: number;
 }
 
+/** An address this wallet holds keys for and would find a payment on. Never carries a key. */
+export interface WalletAddress {
+  address: string;
+  /** 0 on the receive chain, 1 on the change chain. */
+  change: number;
+  index: number;
+  /** Whether it has history: on its RXD script or, where the gap walk looked, on a token script. */
+  used: boolean;
+}
+
 export interface ScanResult {
   confirmed: bigint;
   unconfirmed: bigint;
@@ -126,6 +136,12 @@ export interface ScanResult {
   listed: string[];
   /** Those of listed that the server lists in a block. */
   listedConfirmed: string[];
+  /**
+   * Every address up to the receive index, every used address the gap walk found, and the
+   * unused addresses the gap walk looked at. The last group is listed only so that a
+   * payment to one of them is known to be the wallet's: they are not fetched or subscribed to.
+   */
+  walletAddresses: WalletAddress[];
 }
 
 const FETCH_CONCURRENCY = 8;
@@ -153,6 +169,11 @@ export function tokenScriptHashesFor(address: string): { kind: "nft" | "ft"; has
       zeroRefs(kind === "nft" ? nftScript(address, ZERO_REF) : ftScript(address, ZERO_REF)),
     ),
   }));
+}
+
+/** The public part of a derived key: field by field, so its private key stays behind. */
+function walletAddress(key: DerivedKey, used: boolean): WalletAddress {
+  return { address: key.address, change: key.change, index: key.index, used };
 }
 
 /** The builder gave another ID than the signed transaction has. */
@@ -299,7 +320,8 @@ export class WalletService {
     //    but previously used addresses are recognised). This is what lets us
     //    tell "a send from our own inputs" apart from "a receive" — mirroring
     //    the iOS app's scanChain/loadHistory.
-    this._discovered = await this.discoverAddresses();
+    const { keys, walked } = await this.discoverAddresses();
+    this._discovered = keys;
     const ourScripts = new Set(this._discovered.map((k) => p2pkhScript(k.address)));
 
     // 2) Balances + UTXOs + per-address activity over every address the walk
@@ -348,6 +370,16 @@ export class WalletService {
     // 4) Tokens, from each known address's token indexes.
     const tokens = await this.scanTokens(this._discovered);
 
+    // 5) The wallet's addresses: what the walk looked at, then the rest of the
+    //    window up to the receive index, judged by the history fetched above.
+    const walkedAddresses = new Set(walked.map((w) => w.address));
+    const walletAddresses = [
+      ...walked,
+      ...keys
+        .filter((k) => !walkedAddresses.has(k.address))
+        .map((k) => walletAddress(k, perAddress[k.address].txCount > 0)),
+    ];
+
     // Unconfirmed first (they have no block time yet), then newest first.
     historyItems.sort((x, y) => {
       const xPending = x.height === 0;
@@ -364,6 +396,7 @@ export class WalletService {
       perAddress,
       listed: [...heights.keys()],
       listedConfirmed: [...heights].filter(([, height]) => height > 0).map(([txid]) => txid),
+      walletAddresses,
     };
   }
 
@@ -379,9 +412,13 @@ export class WalletService {
    * balance) to decide "used", until GAP_LIMIT consecutive unused addresses are
    * seen. Includes spent-but-used addresses so their inputs are recognised.
    * A failed request fails the walk: "no answer" is not "unused".
+   *
+   * `keys` are the used addresses plus the window up to the receive index: the
+   * ones to fetch. `walked` is every address the walk looked at, used or not.
    */
-  private async discoverAddresses(): Promise<DerivedKey[]> {
+  private async discoverAddresses(): Promise<{ keys: DerivedKey[]; walked: WalletAddress[] }> {
     const out: DerivedKey[] = [];
+    const walked: WalletAddress[] = [];
     for (const change of [0, 1]) {
       let start = 0;
       let lastUsed = -1;
@@ -389,6 +426,7 @@ export class WalletService {
         const batch = this.hd.deriveRange(start, GAP_LIMIT, change);
         const used = await Promise.all(batch.map((k) => this.isUsed(k.address)));
         batch.forEach((key, i) => {
+          walked.push(walletAddress(key, used[i]));
           if (used[i]) {
             out.push(key);
             if (key.index > lastUsed) lastUsed = key.index;
@@ -406,7 +444,7 @@ export class WalletService {
         seen.add(k.address);
       }
     }
-    return out;
+    return { keys: out, walked };
   }
 
   /**
