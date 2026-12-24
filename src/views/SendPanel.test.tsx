@@ -10,15 +10,10 @@ vi.mock("../lib/waveNames", async (importOriginal) => ({
   resolveName: (...a: unknown[]) => names.resolve(...a),
 }));
 const app = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
-vi.mock("../state/AppContext", () => ({
+/** The app state is a stand-in. Its errors, and the way they are worded for the screen, are the real ones. */
+vi.mock("../state/AppContext", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../state/AppContext")>()),
   useApp: () => app.current,
-  friendly: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-  NotSentError: class NotSentError extends Error {},
-  EarlierPaymentSentError: class EarlierPaymentSentError extends Error {
-    constructor(readonly txid: string) {
-      super(`Your previous payment went out after all (transaction ${txid}).`);
-    }
-  },
 }));
 vi.mock("../lib/explorer", () => ({ openExternal: vi.fn(), explorerTxUrl: () => "" }));
 
@@ -283,6 +278,16 @@ describe("an earlier payment that went out after all", () => {
     expect(screen.getByText(message)).toBeTruthy();
     expect(forgetEarlierPayment.mock.calls).toEqual([[EARLIER], [EARLIER]]);
     expect(onScreen).toEqual([true, true]);
+  });
+
+  it("is said in the whole sentence, not cut short", async () => {
+    const prepareSend = vi.fn().mockRejectedValue(new EarlierPaymentSentError(EARLIER));
+    setApp({ prepareSend, forgetEarlierPayment: vi.fn(async () => {}) });
+    render(<SendPanel />);
+    await pressReview();
+    expect(screen.getByText(/went out after all/).textContent).toBe(
+      `Your previous payment went out after all (transaction ${EARLIER}). Check your balance before sending again.`,
+    );
   });
 
   it("stays on record when the message could not be shown", async () => {

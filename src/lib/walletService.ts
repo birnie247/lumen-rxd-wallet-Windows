@@ -91,7 +91,7 @@ export interface PaymentPlan {
   /** What the transaction pays back to this wallet (0 for Max). */
   change: bigint;
   outputs: { address: string | null; value: bigint; own: boolean }[];
-  /** One plain RXD coin this transaction spends, as "<txid>:<vout>": its first RXD input. */
+  /** One plain RXD coin this transaction spends, as "<txid>:<vout>" in lowercase: its first RXD input. */
   coin: string;
 }
 
@@ -104,7 +104,7 @@ export interface TokenTransferPlan {
   /** Inputs minus outputs of the signed transaction. */
   fee: bigint;
   token: TokenHolding;
-  /** One plain RXD coin this transaction spends, as "<txid>:<vout>": its first RXD input. */
+  /** One plain RXD coin this transaction spends, as "<txid>:<vout>" in lowercase: its first RXD input. */
   coin: string;
 }
 
@@ -153,6 +153,14 @@ export function tokenScriptHashesFor(address: string): { kind: "nft" | "ft"; has
 /** The signed transaction does not send what was asked, where it was asked. */
 function wrongDestination(): Error {
   return new Error("Internal error: the signed transaction does not pay the address entered");
+}
+
+/**
+ * A coin as "<txid>:<vout>". Its ID comes from the server, spelled as the
+ * server chose: in lowercase here, the one form a payment's record keeps.
+ */
+function coinOf(utxo: { txid: string; vout: number }): string {
+  return `${utxo.txid.toLowerCase()}:${utxo.vout}`;
 }
 
 /** Run `fn` over `items`, at most `limit` at a time, stopping at the first failure. */
@@ -789,7 +797,7 @@ export class WalletService {
       // What the transaction pays back, not coin selection's estimate of it.
       change: paid - amount,
       outputs,
-      coin: `${inputs[0].txid}:${inputs[0].vout}`,
+      coin: coinOf(inputs[0]),
     };
   }
 
@@ -869,7 +877,7 @@ export class WalletService {
       to: paidTo,
       fee: inputValue - paid,
       token,
-      coin: `${feeInputs[0].txid}:${feeInputs[0].vout}`,
+      coin: coinOf(feeInputs[0]),
     };
   }
 

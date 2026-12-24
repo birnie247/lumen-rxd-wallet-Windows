@@ -138,8 +138,8 @@ async function loadUnsettled(key: string): Promise<UnsettledMap> {
 /** Puts a payment on record under `key`, and returns once it is stored. */
 async function recordUnsettled(key: string, entry: UnsettledEntry): Promise<void> {
   const map = { ...(await loadUnsettled(key)), [key]: entry };
-  // An entry that would be dropped when read back is no record, and a coin's
-  // transaction ID is spelled as the server spelled it.
+  // A backstop: the wallet service builds well-formed entries. One that would
+  // be dropped when read back is no record, and nothing may be sent on it.
   if (!readUnsettled(map, key)[key]) throw new Error("The payment record is not well formed");
   await saveKey(UNSETTLED_KEY, map);
 }
@@ -666,6 +666,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
 /** Map SDK / transport errors to short, human-readable messages. */
 export function friendly(e: unknown): string {
+  // The wallet's own sentence, whole: its transaction ID takes it one character
+  // past the cut below, which is for text that comes from a server.
+  if (e instanceof EarlierPaymentSentError) return e.message;
   if (e instanceof Error) {
     const m = e.message;
     if (m.includes("min relay fee")) return "Transaction rejected: fee below the network minimum.";

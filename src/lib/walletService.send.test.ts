@@ -85,6 +85,16 @@ describe("building a payment", () => {
     const [first] = new radiantjs.Transaction(plan.hex).inputs;
     expect(plan.coin).toBe(`${first.prevTxId.toString("hex")}:${first.outputIndex}`);
   });
+
+  it("spells its coin's ID in lowercase when the server spelled it in capitals", () => {
+    const svc = makeWallet();
+    const utxo = { ...utxoFor(svc.addresses[0], 10n * RXD), txid: "AB".repeat(32), vout: 2 };
+    const plan = svc.buildPayment([utxo], OTHER_ADDRESS, RXD);
+    expect(plan.coin).toBe(`${"ab".repeat(32)}:2`);
+    // The same coin the signed transaction spends.
+    const [first] = new radiantjs.Transaction(plan.hex).inputs;
+    expect(plan.coin).toBe(`${first.prevTxId.toString("hex")}:${first.outputIndex}`);
+  });
 });
 
 describe("Max", () => {

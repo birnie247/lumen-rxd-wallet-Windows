@@ -170,6 +170,17 @@ describe("transferring a token", () => {
     expect(plan.coin).toBe(`${feeInput.prevTxId.toString("hex")}:${feeInput.outputIndex}`);
   });
 
+  it("spells its coin's ID in lowercase when the server spelled it in capitals", () => {
+    const svc = makeWallet();
+    const token = holding(svc.addresses[0], "nft", 1000n);
+    const funding = [{ ...utxoFor(svc.addresses[0], RXD), txid: "AB".repeat(32), vout: 5 }];
+    const plan = svc.buildTokenTransfer(funding, token, OTHER_ADDRESS);
+    expect(plan.coin).toBe(`${"ab".repeat(32)}:5`);
+    // The same coin the signed transaction pays its fee with.
+    const feeInput = new radiantjs.Transaction(plan.hex).inputs[1];
+    expect(plan.coin).toBe(`${feeInput.prevTxId.toString("hex")}:${feeInput.outputIndex}`);
+  });
+
   it("refuses a 3… (P2SH) destination, which would burn the token", () => {
     const svc = makeWallet();
     const token = holding(svc.addresses[0], "nft", 1000n);

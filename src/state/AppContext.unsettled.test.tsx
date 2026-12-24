@@ -201,13 +201,15 @@ describe("a payment that is sent", () => {
       store.fails = () => false;
       expect(error).toBeInstanceOf(NotSentError);
       expect((error as Error).message).toBe("Couldn't save the payment record, so nothing was sent.");
+      // And the review shows it word for word.
+      expect(friendly(error)).toBe("Couldn't save the payment record, so nothing was sent.");
     }
     expect(svc.broadcastPayment).not.toHaveBeenCalled();
     expect(disk.has("unsettledPayment")).toBe(false);
   });
 
   it("sends nothing when the record it would save could not be read back", async () => {
-    // A server may spell a coin's transaction ID in capitals. Such a record would be dropped when read.
+    // A backstop: the wallet service spells a coin in lowercase. One in capitals would be dropped when read.
     const plan = { ...PLAN, coin: `${"C0".repeat(32)}:0` };
     const api = await unlocked();
     const error = await confirm(api, plan);
@@ -254,6 +256,39 @@ describe("a payment that is sent", () => {
     const api = await unlocked();
     await send(api);
     expect(disk.get("unsettledPayment")).toEqual({ [KEY]: later });
+  });
+
+  it("removes the record when the answer arrives after the wallet has locked", async () => {
+    const api = await unlocked();
+    const flight = await sendInFlight(api);
+    act(() => api.current.lock());
+    expect(api.current.phase).toBe("unlock");
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: RECORD });
+
+    let outcome: unknown;
+    await act(async () => {
+      flight.answer(PLAN.txid);
+      outcome = await flight.outcome;
+    });
+    expect(outcome).toEqual({ txid: PLAN.txid, fee: PLAN.fee });
+    expect(disk.has("unsettledPayment")).toBe(false);
+  });
+
+  it("reports the payment as sent when its record cannot be removed afterwards", async () => {
+    const api = await unlocked();
+    const flight = await sendInFlight(api);
+    store.fails = (cmd, key) => cmd !== "storage_get" && key === "unsettledPayment";
+    let outcome: unknown;
+    await act(async () => {
+      flight.answer(PLAN.txid);
+      outcome = await flight.outcome;
+    });
+    store.fails = () => false;
+    expect(outcome).toEqual({ txid: PLAN.txid, fee: PLAN.fee });
+    // The record stays: the next review asks, hears it was sent, and says so.
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: RECORD });
+    svc.paymentKnown.mockResolvedValue(true);
+    expect(await review(api)).toBeInstanceOf(EarlierPaymentSentError);
   });
 
   it("keeps the record when the broadcast times out, when the wallet locks meanwhile, and when the server refuses", async () => {
@@ -373,6 +408,12 @@ describe("a payment that got no clear answer", () => {
     await act(() => api.current.forgetEarlierPayment(PLAN.txid));
     expect(disk.has("unsettledPayment")).toBe(false);
     expect(await review(api)).toBe(PLAN);
+  });
+
+  it("is said to have gone out in the whole sentence, while a server's text that long is still cut", () => {
+    const error = new EarlierPaymentSentError(PLAN.txid);
+    expect(friendly(error)).toBe(wentOut(PLAN.txid));
+    expect(friendly(new Error(error.message))).toBe(`${error.message.slice(0, 160)}…`);
   });
 
   it("stays on record, and blocks new payments, while the server cannot say", async () => {
