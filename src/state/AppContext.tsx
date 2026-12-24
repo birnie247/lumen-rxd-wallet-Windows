@@ -61,7 +61,7 @@ import {
 /** At most one notification in this time, however many payments arrive. */
 const ANNOUNCE_EVERY_MS = 60_000;
 
-/** A new block starts no check within this time of one that ended verified. */
+/** The quiet time: a new block starts no check of its own within this time of one that ended verified. */
 const CHECK_EVERY_MS = 5 * 60_000;
 
 /** A check that Refresh did not ask for starts no sooner than this after the last one started. */
