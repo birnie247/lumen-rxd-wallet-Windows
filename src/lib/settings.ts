@@ -14,6 +14,8 @@ export interface Settings {
   receiveIndex: number;
   /** Auto-lock after N minutes of inactivity; 0 = disabled. */
   autoLockMinutes: number;
+  /** Whether a .rxd name may be looked up. On unless the user switched it off. */
+  nameLookups: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -21,6 +23,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customEndpoint: "",
   receiveIndex: 0,
   autoLockMinutes: 15,
+  nameLookups: true,
 };
 
 /** The choices Settings offers. */
@@ -102,6 +105,10 @@ export function sanitizeSettings(raw: unknown): { settings: Settings; problems: 
     const n = v.autoLockMinutes;
     if (typeof n === "number" && AUTO_LOCK_CHOICES.includes(n)) settings.autoLockMinutes = n;
     else bad.push("auto-lock");
+  }
+  if (v.nameLookups !== undefined) {
+    if (typeof v.nameLookups === "boolean") settings.nameLookups = v.nameLookups;
+    else bad.push("name lookups");
   }
   return {
     settings,

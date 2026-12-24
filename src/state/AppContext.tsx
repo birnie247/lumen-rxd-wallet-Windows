@@ -117,6 +117,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     customEndpoint: "",
     receiveIndex: 0,
     autoLockMinutes: 15,
+    nameLookups: true,
   });
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -342,6 +343,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         customEndpoint: "",
         receiveIndex: 0,
         autoLockMinutes: settingsRef.current.autoLockMinutes,
+        nameLookups: true,
       };
       await saveKey(SETTINGS_KEY, s);
       setSettings(s);
