@@ -6,6 +6,7 @@ import { CHECKPOINT } from "./spv";
 import spvSource from "./spv.ts?raw";
 // @ts-expect-error a plain script has no types
 import { MAX_AGE_DAYS, pinnedTime, refusal } from "../../scripts/checkpoint-age.mjs";
+import ageScript from "../../scripts/checkpoint-age.mjs?raw";
 
 // The files may be checked out with either kind of line ending.
 const readme = readmeFile.replaceAll("\r\n", "\n");
@@ -16,6 +17,13 @@ const job = (name: string) => workflow.split(/^(?=  [\w-]+:$)/m).find((part) => 
 
 /** The time `days` days after the pinned block's, in milliseconds. */
 const daysOn = (days: number) => (CHECKPOINT.time + days * 86_400) * 1000;
+
+// A test imports that script, and Vitest cannot import a file that starts with
+// "#!" from a checkout with Windows line endings, which is what the Windows
+// build machine has.
+it("keeps the age check free of a hashbang line, so a Windows checkout can test it", () => {
+  expect(ageScript.startsWith("#!")).toBe(false);
+});
 
 it("reads the pinned block's time out of spv.ts", () => {
   expect(pinnedTime(spvSource)).toBe(CHECKPOINT.time);

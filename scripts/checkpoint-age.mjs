@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Refuses a release whose pinned block (CHECKPOINT in src/lib/spv.ts) is too
  * old: `node scripts/checkpoint-age.mjs`. The Build workflow runs it on a
