@@ -127,13 +127,14 @@ export function MainLayout() {
             </span>
           )}
         </header>
+        {/* Above the scrolling area, so that it is in view wherever the page is scrolled to. */}
+        <ChainNotice onChangeServer={() => setTab("settings")} />
         <div className="flex-1 overflow-y-auto p-6">
           {error && (
             <div className="mb-4">
               <ErrorNote text={error} onDismiss={clearError} />
             </div>
           )}
-          <ChainNotice onChangeServer={() => setTab("settings")} />
           {tab === "overview" && <OverviewView />}
           {tab === "history" && <HistoryView />}
           {tab === "tokens" && <TokensView />}

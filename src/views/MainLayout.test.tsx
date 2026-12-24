@@ -42,6 +42,19 @@ describe("A failed chain check", () => {
     }
   });
 
+  it("keeps the notice out of the scrolling area, so that it is in view wherever the page is scrolled to", () => {
+    render(<MainLayout />);
+    for (const tab of ["Overview", "History"]) {
+      fireEvent.click(screen.getByRole("button", { name: tab }));
+      const scrolling = screen.getByText(`${tab.toLowerCase()} tab`).closest(".overflow-y-auto");
+      const alert = screen.getByRole("alert");
+      expect(scrolling).not.toBeNull();
+      expect(scrolling!.contains(alert)).toBe(false);
+      // Its next neighbour in the column: under the header, above the tab.
+      expect(alert.nextElementSibling).toBe(scrolling);
+    }
+  });
+
   it("opens Settings from Change server", () => {
     render(<MainLayout />);
     expect(screen.getByRole("heading").textContent).toBe("Overview");

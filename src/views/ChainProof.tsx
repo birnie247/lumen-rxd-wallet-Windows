@@ -65,7 +65,9 @@ export function ChainLine() {
 
 /**
  * The notice for a check that failed: on the page, never behind a click.
- * Nothing otherwise. Its "See details" opens the dialog.
+ * Nothing otherwise. Its "See details" opens the dialog. It sits between the
+ * header and the scrolling area of the main layout, and keeps its own distance
+ * from both sides.
  */
 export function ChainNotice({ onChangeServer }: { onChangeServer: () => void }) {
   const { chain, proofs, line, scan } = useApp();
@@ -77,7 +79,7 @@ export function ChainNotice({ onChangeServer }: { onChangeServer: () => void }) 
       {line.kind === "off" && line.cause === "unverified" && (
         <div
           role="alert"
-          className="mb-4 flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-[13px]"
+          className="mx-6 mt-6 flex shrink-0 items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-[13px]"
         >
           <AlertIcon className="mt-0.5 shrink-0 text-warn" />
           <div className="min-w-0 flex-1">
