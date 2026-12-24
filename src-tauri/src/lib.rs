@@ -30,6 +30,14 @@ fn announce_arrival(app: tauri::AppHandle) {
     }
 }
 
+/// Brings the main window to the front. It opens nothing and unlocks nothing.
+fn bring_forward(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 /// The app's own pages: `tauri://localhost` (macOS), `http://tauri.localhost`
 /// (Windows), and the Vite dev server in debug builds.
 fn is_app_url(url: &tauri::Url) -> bool {
@@ -63,10 +71,7 @@ pub fn run() {
         // wallet.json, and its saves could undo this one's: it focuses this
         // window and exits instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            bring_forward(app);
         }))
         .plugin(navigation_guard())
         .plugin(tauri_plugin_opener::init())
@@ -76,6 +81,14 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             app.manage(storage::WalletFile::new(&dir));
             lock_signal::watch(app.handle());
+            // A click on the notification, while it is on screen. Windows only:
+            // on a Mac the system decides what a click does.
+            #[cfg(windows)]
+            {
+                let handle = app.handle().clone();
+                app.notification()
+                    .on_action(move |_| bring_forward(&handle))?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
