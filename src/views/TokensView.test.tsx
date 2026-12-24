@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { TokenHolding } from "../lib/walletService";
-import { OTHER_ADDRESS, P2SH_ADDRESS } from "../test/fixtures";
+import { makeWallet, OTHER_ADDRESS, P2SH_ADDRESS } from "../test/fixtures";
 
+/** Stands in for the lookup: no test makes a web request. */
+const names = vi.hoisted(() => ({ resolve: null as unknown as Mock<(...args: any[]) => any> }));
+vi.mock("../lib/waveNames", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/waveNames")>()),
+  resolveName: (...a: unknown[]) => names.resolve(...a),
+}));
 const app = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 vi.mock("../state/AppContext", () => ({
   useApp: () => app.current,
@@ -15,7 +21,19 @@ vi.mock("../lib/explorer", () => ({ openExternal: vi.fn(), explorerTxUrl: () => 
 import { NotSentError } from "../state/AppContext";
 import { TokensView } from "./TokensView";
 
+beforeEach(() => {
+  names.resolve = vi.fn(async () => ({ status: "unavailable" }));
+});
 afterEach(cleanup);
+
+const NEW_ADDRESS = makeWallet().currentAddress.address;
+const agreed = (address: string) => ({
+  status: "agreed",
+  address,
+  inGrace: false,
+  answered: ["rxdexplorer.com", "radiantcore.org"],
+});
+const recipient = () => screen.getByPlaceholderText("Address or name.rxd");
 
 const ft: TokenHolding = {
   txid: "ab".repeat(32),
@@ -30,7 +48,7 @@ const ft: TokenHolding = {
 
 function setApp(overrides: Record<string, unknown> = {}) {
   app.current = {
-    settings: { network: "mainnet" },
+    settings: { network: "mainnet", nameLookups: true },
     scan: { tokens: [ft], utxos: [{ value: 100_000_000n }] },
     prepareTransfer: vi.fn(),
     broadcastPayment: vi.fn(),
@@ -49,7 +67,7 @@ describe("TokensView", () => {
     setApp();
     render(<TokensView />);
     fireEvent.click(screen.getByText("Transfer"));
-    fireEvent.change(screen.getByPlaceholderText("1… or a WAVE name"), {
+    fireEvent.change(recipient(), {
       target: { value: P2SH_ADDRESS },
     });
     expect(screen.getByText(/P2PKH addresses only/)).toBeTruthy();
@@ -63,7 +81,7 @@ describe("TokensView", () => {
     setApp({ prepareTransfer, broadcastPayment });
     const view = render(<TokensView />);
     fireEvent.click(screen.getByText("Transfer"));
-    fireEvent.change(screen.getByPlaceholderText("1… or a WAVE name"), {
+    fireEvent.change(recipient(), {
       target: { value: OTHER_ADDRESS },
     });
     fireEvent.click(screen.getByText("Review"));
@@ -87,7 +105,7 @@ describe("TokensView", () => {
     setApp({ prepareTransfer: vi.fn().mockResolvedValue(plan), broadcastPayment });
     render(<TokensView />);
     fireEvent.click(screen.getByText("Transfer"));
-    fireEvent.change(screen.getByPlaceholderText("1… or a WAVE name"), {
+    fireEvent.change(recipient(), {
       target: { value: OTHER_ADDRESS },
     });
     fireEvent.click(screen.getByText("Review"));
@@ -100,5 +118,57 @@ describe("TokensView", () => {
     expect(await screen.findByText("Incorrect password")).toBeTruthy();
     expect(screen.getByText("Confirm FT transfer")).toBeTruthy();
     expect(screen.queryByText(/may still have reached the network/)).toBeNull();
+  });
+});
+
+describe("the recipient of a token transfer", () => {
+  const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft };
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** Open the transfer dialog, type a name and let its lookup answer. */
+  async function lookUp(name: string) {
+    render(<TokensView />);
+    fireEvent.click(screen.getByText("Transfer"));
+    fireEvent.change(recipient(), { target: { value: name } });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(400)));
+  }
+  const pressReview = () => act(async () => void fireEvent.click(screen.getByText("Review")));
+
+  it("builds the transfer to a name's address, and shows the name on the review", async () => {
+    const prepareTransfer = vi.fn(async () => plan);
+    setApp({ prepareTransfer });
+    names.resolve = vi.fn(async () => agreed(OTHER_ADDRESS));
+    await lookUp("ryan.rxd");
+    await pressReview();
+    expect(prepareTransfer.mock.calls).toEqual([[ft, OTHER_ADDRESS]]);
+    expect(screen.getByText("Confirm FT transfer")).toBeTruthy();
+    expect(screen.getByText("Name").nextElementSibling!.textContent).toBe("ryan.rxd");
+  });
+
+  it("drops a link's amount in a token transfer and says so", () => {
+    setApp();
+    render(<TokensView />);
+    fireEvent.click(screen.getByText("Transfer"));
+    fireEvent.change(recipient(), { target: { value: `radiant:${OTHER_ADDRESS}?amount=1.5` } });
+    expect((recipient() as HTMLInputElement).value).toBe(OTHER_ADDRESS);
+    expect(screen.getByText("The amount in that link is in RXD and was not used.")).toBeTruthy();
+
+    // The line is about that link only.
+    fireEvent.change(recipient(), { target: { value: NEW_ADDRESS } });
+    expect(screen.queryByText(/The amount in that link/)).toBeNull();
+  });
+
+  it("does not open the transfer review when the name was re-pointed", async () => {
+    const prepareTransfer = vi.fn(async () => plan);
+    setApp({ prepareTransfer });
+    names.resolve = vi.fn(async () => agreed(OTHER_ADDRESS));
+    await lookUp("ryan.rxd");
+    names.resolve = vi.fn(async () => agreed(NEW_ADDRESS));
+    await pressReview();
+    expect(screen.getByText("The recipient changed. Check it, then review again.")).toBeTruthy();
+    expect(screen.queryByText("Confirm FT transfer")).toBeNull();
+    expect(prepareTransfer).not.toHaveBeenCalled();
   });
 });

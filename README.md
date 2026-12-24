@@ -9,8 +9,8 @@ blockchain, built with **Tauri 2 + React/TypeScript** on top of the official
 [`@radiant-core/sdk`](https://www.npmjs.com/package/@radiant-core/sdk).
 
 Keys are generated and used entirely on your machine. The app talks to
-ElectrumX servers only; it never uploads your seed, and the webview is locked
-down with a strict CSP.
+ElectrumX servers and, for `.rxd` names, two name lookup servers; it never
+uploads your seed, and the webview is locked down with a strict CSP.
 
 > **Status: early development, unaudited.** Test with small amounts first.
 
@@ -36,7 +36,7 @@ down with a strict CSP.
 
 **Sending & receiving**
 - QR code + copy for any receive address
-- Send RXD to an address **or a WAVE name** (resolved via the Radiant API)
+- Send RXD to an address, a `.rxd` name or a `radiant:` link. A name is looked up at two servers, which must agree.
 - Every RXD or token payment is reviewed, then confirmed with the wallet password
 - Ref-safe UTXO selection — token-bearing UTXOs are never spent as funding,
   so Glyph assets cannot be burned by accident
@@ -143,7 +143,8 @@ and the in-app `src/assets/radiant-mark.png`.
    ├─ ref-safe funding selection
    ├─ tx build + signing (SIGHASH_ALL|FORKID)
    └─ ElectrumX client ───────wss──────►  wss://rxdexplorer.com
-                                          https://radiantcore.org/api (WAVE)
+                                          https://rxdexplorer.com/api (names)
+                                          https://radiantcore.org/api (names)
 ```
 
 - **All key material and signing happen in the webview** using the Radiant SDK
@@ -232,8 +233,8 @@ Properties:
   except the signed transaction when you broadcast.
 - Webview CSP: `default-src 'self'`, `script-src 'self'`, no remote code.
   Connections are limited to `wss://` servers, `ws://` on this computer and
-  `https://radiantcore.org` (WAVE names); navigation away from the app is
-  refused.
+  `https://rxdexplorer.com` and `https://radiantcore.org` (the name lookups);
+  navigation away from the app is refused.
 - Every server is asked which chain it serves (its genesis block) before it
   is used, so a testnet server can never show coins as RXD, nor a mainnet
   server show real RXD in testnet mode.
@@ -247,6 +248,8 @@ Properties:
   typed back.
 
 **The default server is the maintainer's own.** `rxdexplorer.com` is run by the author of this wallet. A wallet on the default server shows that server its addresses and its IP address, as any ElectrumX server sees them. If you would rather use another operator, enter its server in Settings, under Network & server.
+
+A `.rxd` name you type or paste is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your computer's IP address. Nothing else about your wallet is sent with the lookup. Turning off name lookups in Settings stops this.
 
 ### Password policy (NIST SP 800-63B §5.1.1)
 
@@ -274,7 +277,7 @@ count it was encrypted with.
 |---|---|
 | Network | mainnet (testnet available; expects your own ElectrumX) |
 | ElectrumX endpoint | `wss://rxdexplorer.com` |
-| WAVE resolution API | `https://radiantcore.org/api` |
+| WAVE resolution API | `https://rxdexplorer.com/api` and `https://radiantcore.org/api`, must agree |
 | Block explorer | `https://rxdexplorer.com` (`/tx/<id>`, `/address/<addr>`) |
 | HD coin type | `512` (SLIP-0044); `0` for legacy restores |
 | Base unit | photon — 1 RXD = 100,000,000 photons |

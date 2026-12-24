@@ -1,15 +1,13 @@
 /**
- * Send RXD: recipient (address or WAVE name), amount, then a review of the
+ * Send RXD: recipient (address or .rxd name), amount, then a review of the
  * signed transaction (its exact fee and change) and the wallet password before
  * it is broadcast.
  */
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { rxdToPhotons, photonsToRxd } from "@radiant-core/sdk";
 import { useApp, friendly, NotSentError } from "../state/AppContext";
 import type { PaymentPlan } from "../lib/walletService";
-import { checkAddress } from "../lib/address";
-import { lookupWave } from "../lib/wave";
-import { fmtRxd, truncateMiddle } from "../lib/format";
+import { fmtRxd } from "../lib/format";
 import {
   Button,
   ErrorNote,
@@ -18,42 +16,30 @@ import {
   inputCls,
   Modal,
   SendIcon,
-  Spinner,
   CheckIcon,
 } from "../components/ui";
 import { PasswordConfirm } from "../components/PasswordConfirm";
+import { RECIPIENT_CHANGED, RecipientField, useRecipient } from "../components/RecipientField";
 import { openExternal, explorerTxUrl } from "../lib/explorer";
 
-const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{26,60}$/;
+/** An amount as plain RXD text for the Amount field: "1.5", "10". */
+const amountText = (photons: bigint) => photonsToRxd(photons).replace(/\.?0+$/, "");
 
 export function SendPanel() {
   const { scan, settings, maxSendable, prepareSend, broadcastPayment } = useApp();
-  const [recipient, setRecipient] = useState("");
   const [amount, setAmount] = useState("");
-  const [waveBusy, setWaveBusy] = useState(false);
-  const [waveError, setWaveError] = useState<string | null>(null);
-  const [resolved, setResolved] = useState<{ name: string; address: string } | null>(null);
+  const recipient = useRecipient({
+    network: settings.network,
+    lookupsEnabled: settings.nameLookups,
+    onLinkAmount: (photons) => setAmount(amountText(photons)),
+  });
   const [plan, setPlan] = useState<PaymentPlan | null>(null);
+  // The name `plan` pays, if any: the field may be edited while the plan is built.
+  const [planName, setPlanName] = useState<string | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [result, setResult] = useState<{ txid: string; fee: bigint } | null>(null);
-  // What the recipient field holds now: a WAVE answer for an older entry is dropped.
-  const recipientNow = useRef(recipient);
-  recipientNow.current = recipient;
-
-  const trimmed = recipient.trim();
-  const looksLikeAddress = BASE58.test(trimmed);
-  const candidate = trimmed ? (looksLikeAddress ? trimmed : resolved?.address ?? null) : null;
-  // A WAVE name can point at any address, so its target is checked too.
-  const addressCheck = candidate ? checkAddress(candidate, settings.network) : null;
-  const destination = addressCheck?.ok ? candidate : null;
-  const addressError =
-    addressCheck && !addressCheck.ok
-      ? looksLikeAddress
-        ? addressCheck.error
-        : `That WAVE name points to an address this wallet cannot pay. ${addressCheck.error}`
-      : null;
 
   const fundingTotal = useMemo(() => {
     let t = 0n;
@@ -100,9 +86,8 @@ export function SendPanel() {
             className="ml-auto px-3 py-1.5 text-[12.5px]"
             onClick={() => {
               setResult(null);
-              setRecipient("");
+              recipient.setText("");
               setAmount("");
-              setResolved(null);
             }}
           >
             Send another
@@ -112,32 +97,17 @@ export function SendPanel() {
     );
   }
 
-  const doResolve = async () => {
-    const name = trimmed;
-    setWaveBusy(true);
-    setWaveError(null);
-    try {
-      const address = await lookupWave(name);
-      if (recipientNow.current.trim() !== name) return; // the field changed meanwhile
-      if (address) {
-        setResolved({ name, address });
-      } else {
-        setResolved(null);
-        setWaveError(`“${truncateMiddle(name, 24, 12)}” is not a registered WAVE name`);
-      }
-    } catch (e) {
-      if (recipientNow.current.trim() === name) setWaveError(friendly(e));
-    } finally {
-      setWaveBusy(false);
-    }
-  };
-
   const review = async () => {
-    if (!destination || !parsedAmount) return;
+    if (!recipient.address || !parsedAmount) return;
     setPreparing(true);
     setSendError(null);
     try {
-      setPlan(await prepareSend(destination, parsedAmount));
+      if (!(await recipient.confirmUnchanged())) {
+        setSendError(RECIPIENT_CHANGED);
+        return;
+      }
+      setPlan(await prepareSend(recipient.address, parsedAmount));
+      setPlanName(recipient.payingName);
     } catch (e) {
       setSendError(friendly(e));
     } finally {
@@ -169,36 +139,7 @@ export function SendPanel() {
         <span className="text-[14px] font-semibold">Send RXD</span>
       </div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <Field label="Recipient" hint="RXD address or WAVE name">
-          <div className="flex gap-2">
-            <input
-              className={inputCls}
-              placeholder="1… or a WAVE name"
-              value={recipient}
-              onChange={(e) => {
-                setRecipient(e.target.value);
-                setResolved(null);
-                setWaveError(null);
-              }}
-            />
-            {!looksLikeAddress && trimmed && (
-              <Button
-                variant="subtle"
-                className="shrink-0 px-3"
-                onClick={doResolve}
-                busy={waveBusy}
-                title="Resolve WAVE name"
-              >
-                {waveBusy ? <Spinner /> : "WAVE"}
-              </Button>
-            )}
-          </div>
-          {resolved && (
-            <div className="mt-1.5 break-all font-mono text-[11.5px] text-good">
-              → {resolved.address}
-            </div>
-          )}
-        </Field>
+        <RecipientField control={recipient} />
         <Field
           label="Amount"
           hint={`${fundingTotal > 0n ? fmtRxd(fundingTotal) : "0"} RXD available`}
@@ -216,7 +157,7 @@ export function SendPanel() {
               className="shrink-0 px-3"
               onClick={() =>
                 maxSendable > 0n &&
-                setAmount(photonsToRxd(maxSendable).replace(/\.?0+$/, ""))
+                setAmount(amountText(maxSendable))
               }
               disabled={maxSendable === 0n}
               title="Send everything, minus the network fee"
@@ -232,22 +173,12 @@ export function SendPanel() {
         <button
           className="text-accent hover:brightness-110 disabled:opacity-40"
           onClick={() => void review()}
-          disabled={!destination || !parsedAmount || parsedAmount > fundingTotal || preparing}
+          disabled={!recipient.address || !parsedAmount || parsedAmount > fundingTotal || preparing}
         >
           {preparing ? "Preparing…" : "Review & send →"}
         </button>
       </div>
 
-      {addressError && (
-        <div className="mt-3">
-          <ErrorNote text={addressError} />
-        </div>
-      )}
-      {waveError && (
-        <div className="mt-3">
-          <ErrorNote text={waveError} onDismiss={() => setWaveError(null)} />
-        </div>
-      )}
       {sendError && (
         <div className="mt-3">
           <ErrorNote text={sendError} onDismiss={() => setSendError(null)} />
@@ -262,7 +193,7 @@ export function SendPanel() {
       {plan && (
         <ConfirmSend
           plan={plan}
-          viaWave={resolved?.name ?? null}
+          name={planName}
           busy={sending}
           onBack={() => setPlan(null)}
           onConfirm={doSend}
@@ -274,13 +205,13 @@ export function SendPanel() {
 
 function ConfirmSend({
   plan,
-  viaWave,
+  name,
   busy,
   onBack,
   onConfirm,
 }: {
   plan: PaymentPlan;
-  viaWave: string | null;
+  name: string | null;
   busy: boolean;
   onBack: () => void;
   onConfirm: (password: string) => Promise<void>;
@@ -290,7 +221,7 @@ function ConfirmSend({
     <Modal title="Confirm transaction" onClose={onBack} busy={busy}>
       <dl className="space-y-2.5 text-[13.5px]">
         <Row k="To" v={<span className="break-all font-mono text-[12px]">{plan.to}</span>} />
-        {viaWave && <Row k="WAVE name" v={viaWave} />}
+        {name && <Row k="Name" v={name} />}
         <Row k="Amount" v={<span className="font-semibold">{fmtRxd(plan.amount)} RXD</span>} />
         <Row k="Network fee" v={`${fmtRxd(plan.fee)} RXD`} />
         {plan.change > 0n && (
