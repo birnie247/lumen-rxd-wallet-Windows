@@ -65,11 +65,19 @@ export class LockableElectrumClient extends ElectrumClient {
     });
   }
 
+  /** Send every new-block notification from the server to `onBlock`. */
+  routeNewBlocks(onBlock: () => void): void {
+    const handlers = (this as unknown as { subscriptions: NotificationHandlers }).subscriptions;
+    handlers.set("blockchain.headers.subscribe", () => onBlock());
+  }
+
   /** Close for good: nothing can reconnect this client afterwards. */
   lock(): void {
     this.locked = true;
     this.onReconnect = null;
     this.close();
+    // A connect() that had only just begun makes its socket a moment from now.
+    setTimeout(() => this.close(), 0);
   }
 
   get isLocked(): boolean {

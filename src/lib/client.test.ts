@@ -35,4 +35,16 @@ describe("LockableElectrumClient", () => {
     await expect(client.request("server.features")).rejects.toThrow(NO_SERVER_MESSAGE);
     expect(opened).toEqual([]);
   });
+
+  it("passes a new-block notification on, and nothing else", () => {
+    const client = new LockableElectrumClient({ endpoint: "wss://x.example" });
+    const onBlock = vi.fn();
+    client.routeNewBlocks(onBlock);
+    const notify = (method: string, params: unknown[]) =>
+      (client as any).onMessage(JSON.stringify({ jsonrpc: "2.0", method, params }));
+    notify("blockchain.scripthash.subscribe", ["ab".repeat(32), "s"]);
+    expect(onBlock).not.toHaveBeenCalled();
+    notify("blockchain.headers.subscribe", [{ height: 5, hex: "" }]);
+    expect(onBlock).toHaveBeenCalledTimes(1);
+  });
 });

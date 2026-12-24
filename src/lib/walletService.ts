@@ -38,7 +38,15 @@ import {
 import { checkAddress } from "./address";
 import { LockableElectrumClient, WalletLockedError } from "./client";
 import { checkServerChain } from "./network";
-import { NO_SERVER_MESSAGE } from "./servers";
+import { crossCheckCandidates, NO_SERVER_MESSAGE } from "./servers";
+import {
+  anchorChain,
+  proofCandidates,
+  syncChain,
+  verifyTransaction,
+  type ChainResult,
+  type TxProof,
+} from "./spv";
 import { bodyMatchesTxid } from "./txid";
 
 /** A UTXO tagged with the wallet address it was found under. */
@@ -133,6 +141,8 @@ export interface ScanResult {
 
 const FETCH_CONCURRENCY = 8;
 const RESCAN_DEBOUNCE_MS = 2000;
+/** How long another operator's server gets to connect, and then to answer. */
+const SECOND_OPINION_TIMEOUT_MS = 5_000;
 /** BIP44 gap limit — stop discovering after this many consecutive unused addresses. */
 const GAP_LIMIT = 20;
 /** Hard cap so a pathological chain can never scan forever. */
@@ -209,6 +219,10 @@ export class WalletService {
   /** Scripthashes subscribed for live updates, and what to call on a change. */
   private watched = new Set<string>();
   private onChange: (() => void) | null = null;
+  /** What to call when the wallet's own server announces a new block. */
+  private onBlock: (() => void) | null = null;
+  /** Connections to other operators, asked for the chain tip and nothing else. */
+  private secondClients: LockableElectrumClient[] = [];
 
   /**
    * `endpoint` is the server to use, from resolveEndpoint(); "" means the
@@ -219,8 +233,8 @@ export class WalletService {
     hd: HDWallet,
     receiveIndex: number,
     network: NetworkName,
-    endpoint: string,
-    webSocketCtor?: ElectrumClientOptions["webSocketCtor"],
+    private readonly endpoint: string,
+    private readonly webSocketCtor?: ElectrumClientOptions["webSocketCtor"],
   ) {
     this.hd = hd;
     this.network = network;
@@ -228,6 +242,7 @@ export class WalletService {
     if (!endpoint) this.client.noServer = NO_SERVER_MESSAGE;
     this.client.onReconnect = () => {
       this.chainChecked = false;
+      if (this.onBlock) void this.askForBlocks();
       this.resubscribe();
     };
     // Derive BOTH the external (receive, change=0) and internal (change, change=1)
@@ -391,10 +406,10 @@ export class WalletService {
   /**
    * Fetch + parse a raw transaction. Only bytes that hash to the txid are that
    * transaction: without this check a server could change the amounts,
-   * senders and tokens of a real transaction in the history. (There is no SPV
-   * here, so a server can still list a transaction that does not exist on the
-   * chain.) Only verified bodies are cached; a failed fetch is tried again on
-   * the next scan.
+   * senders and tokens of a real transaction in the history. (It does not show
+   * that the transaction is on the chain: `proveRows` proves a payment's place
+   * in its block.) Only verified bodies are cached; a failed fetch is tried
+   * again on the next scan.
    */
   private async parseTx(txid: string): Promise<any | null> {
     const cached = this.parsedCache.get(txid);
@@ -537,7 +552,8 @@ export class WalletService {
    * to its txid, and its script must hash back to the index it was listed
    * under: the script, ref and value are the transaction's, not the server's
    * word, so a server cannot alter a real token output or slip in someone
-   * else's. (Without SPV it can still list a transaction that does not exist.)
+   * else's. (A token's place in a block is not proven, so a server can still
+   * list a transaction that does not exist.)
    * `listedTokens` names every output the indexes returned, read or not.
    */
   private async scanTokens(
@@ -710,6 +726,97 @@ export class WalletService {
       this.rescanTimer = null;
       this.onChange?.();
     }, RESCAN_DEBOUNCE_MS);
+  }
+
+  /** The header chain from the pinned block to the tip, tied to another operator's tip. Never rejects. */
+  async checkChain(): Promise<ChainResult> {
+    const [chain, tip] = await Promise.all([
+      // The error can carry the server's own words, so it is not passed on.
+      syncChain(this.client).catch(
+        (): ChainResult => ({
+          ok: false,
+          tip: 0,
+          tipHash: "",
+          checked: 0,
+          reason: "the server did not answer the check",
+          merkleRoots: new Map(),
+        }),
+      ),
+      this.independentTip(),
+    ]);
+    return anchorChain(chain, tip);
+  }
+
+  /** The chain tip as the first other operator to answer gives it, or null. */
+  private async independentTip(): Promise<number | null> {
+    for (const { url } of crossCheckCandidates(this.network, this.endpoint)) {
+      if (this.client.isLocked) return null;
+      let client = this.secondClients.find((c) => c.endpoint === url);
+      if (!client) {
+        client = new LockableElectrumClient({
+          endpoint: url,
+          reconnect: false,
+          requestTimeoutMs: SECOND_OPINION_TIMEOUT_MS,
+          webSocketCtor: this.webSocketCtor,
+        });
+        // Listed before it connects, so that dispose() can close it at any time.
+        this.secondClients.push(client);
+      }
+      const tip = await this.askTip(client);
+      if (tip !== null) return tip;
+      client.lock();
+      this.secondClients = this.secondClients.filter((c) => c !== client);
+    }
+    return null;
+  }
+
+  /** The tip one other operator reports, or null. This one request is all it is ever sent. */
+  private async askTip(client: LockableElectrumClient): Promise<number | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        client.connect(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Connection timed out")), SECOND_OPINION_TIMEOUT_MS);
+        }),
+      ]);
+      const answer = await client.request<{ height?: unknown } | null>("blockchain.headers.subscribe");
+      const height = answer?.height;
+      return typeof height === "number" && Number.isFinite(height) && height > 0 ? height : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** A Merkle proof for each row of `proofCandidates(history)`, by txid, against a chain that passed. Never rejects. */
+  async proveRows(history: HistoryItem[], chain: ChainResult): Promise<Map<string, TxProof>> {
+    if (!chain.ok) return new Map();
+    return new Map(
+      await Promise.all(
+        proofCandidates(history).map(
+          async (row): Promise<[string, TxProof]> => [
+            row.txid,
+            await verifyTransaction(this.client, row.txid, row.height, chain.merkleRoots),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /** Calls `onBlock` each time the wallet's own server announces a new block. Never rejects. */
+  async watchBlocks(onBlock: () => void): Promise<void> {
+    this.onBlock = onBlock;
+    this.client.routeNewBlocks(() => this.onBlock?.());
+    await this.askForBlocks();
+  }
+
+  /** Ask the wallet's own server to announce new blocks; a new socket starts without. */
+  private async askForBlocks(): Promise<void> {
+    await this.client.request("blockchain.headers.subscribe").catch(() => {
+      /* a refused subscription is not fatal */
+    });
   }
 
   /** Every address this wallet holds keys for: the window plus the gap walk. */
@@ -922,10 +1029,13 @@ export class WalletService {
     if (this.rescanTimer) clearTimeout(this.rescanTimer);
     this.rescanTimer = null;
     this.onChange = null;
+    this.onBlock = null;
     this.watched.clear();
     this.parsedCache.clear();
     this.headerTimeCache.clear();
     // For good: a scan or probe still running cannot reconnect it.
     this.client.lock();
+    for (const client of this.secondClients) client.lock();
+    this.secondClients = [];
   }
 }
