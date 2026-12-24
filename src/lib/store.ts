@@ -6,7 +6,7 @@
  * Keys:
  *   vault            -> VaultBlob (encrypted mnemonic; the only sensitive data)
  *   settings         -> Settings (network, endpoint, address index, auto-lock,
- *                       arrival notifications)
+ *                       name lookups, "Show my names", arrival notifications)
  *   passwordWait     -> the wait after wrong passwords
  *   unsettledPayment -> txid of a payment whose broadcast failed
  *

@@ -5,11 +5,9 @@
  * as RXD funding (ref-safe selection) so viewing/transferring here can't burn
  * anything.
  */
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useApp, friendly, NotSentError } from "../state/AppContext";
-import { lookupWave } from "../lib/wave";
 import type { TokenHolding, TokenTransferPlan } from "../lib/walletService";
-import { checkAddress } from "../lib/address";
 import { fmtRxd, fmtUnits, shortHash } from "../lib/format";
 import {
   Button,
@@ -18,16 +16,12 @@ import {
   EmptyState,
   ErrorNote,
   ExternalIcon,
-  Field,
-  inputCls,
   Modal,
   SendIcon,
-  Spinner,
 } from "../components/ui";
 import { PasswordConfirm } from "../components/PasswordConfirm";
+import { RECIPIENT_CHANGED, RecipientField, useRecipient } from "../components/RecipientField";
 import { openExternal, explorerTxUrl } from "../lib/explorer";
-
-const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{26,60}$/;
 
 export function TokensView() {
   const { scan } = useApp();
@@ -114,54 +108,36 @@ function TokenCard({ token, onTransfer }: { token: TokenHolding; onTransfer: () 
 
 function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () => void }) {
   const { scan, settings, prepareTransfer, broadcastPayment } = useApp();
-  const [recipient, setRecipient] = useState("");
-  const [resolved, setResolved] = useState<{ name: string; address: string } | null>(null);
+  const [linkAmountDropped, setLinkAmountDropped] = useState(false);
+  const recipient = useRecipient({
+    network: settings.network,
+    lookupsEnabled: settings.nameLookups,
+    onLinkAmount: () => setLinkAmountDropped(true),
+  });
   const [plan, setPlan] = useState<TokenTransferPlan | null>(null);
+  // The name `plan` pays, if any: the field may be edited while the plan is built.
+  const [planName, setPlanName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  // What the recipient field holds now: a WAVE answer for an older entry is dropped.
-  const recipientNow = useRef(recipient);
-  recipientNow.current = recipient;
 
-  const trimmed = recipient.trim();
-  const looksLikeAddress = BASE58.test(trimmed);
-  const candidate = trimmed ? (looksLikeAddress ? trimmed : resolved?.address ?? null) : null;
-  // A WAVE name can point at any address, so its target is checked too.
-  const addressCheck = candidate ? checkAddress(candidate, settings.network) : null;
-  const destination = addressCheck?.ok ? candidate : null;
-  const addressError =
-    addressCheck && !addressCheck.ok
-      ? looksLikeAddress
-        ? addressCheck.error
-        : `That WAVE name points to an address this wallet cannot pay. ${addressCheck.error}`
-      : null;
-
-  const resolve = async () => {
-    const name = trimmed;
-    setBusy(true);
+  const editRecipient = (text: string) => {
     setError(null);
-    try {
-      const address = await lookupWave(name);
-      if (recipientNow.current.trim() !== name) return; // the field changed meanwhile
-      if (address) setResolved({ name, address });
-      else {
-        setResolved(null);
-        setError(`“${name}” is not a registered WAVE name`);
-      }
-    } catch (e) {
-      if (recipientNow.current.trim() === name) setError(friendly(e));
-    } finally {
-      setBusy(false);
-    }
+    setLinkAmountDropped(false);
+    recipient.setText(text);
   };
 
   const review = async () => {
-    if (!destination) return;
+    if (!recipient.address) return;
     setBusy(true);
     setError(null);
     try {
-      setPlan(await prepareTransfer(token, destination));
+      if (!(await recipient.confirmUnchanged())) {
+        setError(RECIPIENT_CHANGED);
+        return;
+      }
+      setPlan(await prepareTransfer(token, recipient.address));
+      setPlanName(recipient.payingName);
     } catch (e) {
       setError(friendly(e));
     } finally {
@@ -225,10 +201,10 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
             <dt className="shrink-0 text-muted">To</dt>
             <dd className="break-all text-right font-mono text-[12px]">{plan.to}</dd>
           </div>
-          {resolved && (
+          {planName && (
             <div className="flex items-start justify-between gap-4">
-              <dt className="shrink-0 text-muted">WAVE name</dt>
-              <dd className="text-right">{resolved.name}</dd>
+              <dt className="shrink-0 text-muted">Name</dt>
+              <dd className="text-right">{planName}</dd>
             </div>
           )}
           <div className="flex items-start justify-between gap-4">
@@ -255,32 +231,9 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
 
   return (
     <Modal title={`Transfer ${token.kind.toUpperCase()}`} onClose={onClose} busy={busy}>
-      <Field label="Recipient" hint="RXD address or WAVE name">
-        <div className="flex gap-2">
-          <input
-            className={inputCls}
-            placeholder="1… or a WAVE name"
-            value={recipient}
-            onChange={(e) => {
-              setRecipient(e.target.value);
-              setResolved(null);
-              setError(null);
-            }}
-          />
-          {!looksLikeAddress && trimmed && (
-            <Button variant="subtle" className="shrink-0 px-3" onClick={resolve} busy={busy} title="Resolve WAVE name">
-              {busy ? <Spinner /> : "WAVE"}
-            </Button>
-          )}
-        </div>
-        {resolved && (
-          <div className="mt-1.5 break-all font-mono text-[11.5px] text-good">→ {resolved.address}</div>
-        )}
-      </Field>
-      {addressError && (
-        <div className="mt-3">
-          <ErrorNote text={addressError} />
-        </div>
+      <RecipientField control={{ ...recipient, setText: editRecipient }} />
+      {linkAmountDropped && (
+        <p className="mt-2 text-[12px] text-muted">The amount in that link is in RXD and was not used.</p>
       )}
       {fundingTotal === 0n && (
         <div className="mt-3">
@@ -296,7 +249,7 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
         <Button variant="ghost" onClick={onClose} disabled={busy}>
           Cancel
         </Button>
-        <Button onClick={() => void review()} disabled={!destination || fundingTotal === 0n} busy={busy}>
+        <Button onClick={() => void review()} disabled={!recipient.address || fundingTotal === 0n} busy={busy}>
           Review
         </Button>
       </div>

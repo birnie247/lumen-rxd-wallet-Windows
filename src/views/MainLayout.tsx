@@ -135,7 +135,7 @@ export function MainLayout() {
               <ErrorNote text={error} onDismiss={clearError} />
             </div>
           )}
-          {tab === "overview" && <OverviewView />}
+          {tab === "overview" && <OverviewView onOpenAddresses={() => setTab("addresses")} />}
           {tab === "history" && <HistoryView />}
           {tab === "tokens" && <TokensView />}
           {tab === "addresses" && <AddressesView />}

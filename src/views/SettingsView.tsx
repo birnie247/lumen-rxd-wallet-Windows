@@ -1,6 +1,6 @@
 /**
- * Settings: network & ElectrumX server, auto-lock, notifications, security
- * (reveal phrase / change password / erase), and about/links.
+ * Settings: network & ElectrumX server, auto-lock, name lookups, notifications,
+ * security (reveal phrase / change password / erase), and about/links.
  */
 import { useState } from "react";
 import { useApp, friendly } from "../state/AppContext";
@@ -18,6 +18,7 @@ import {
 } from "../components/ui";
 import { SeedWords } from "../components/SeedWords";
 import { openExternal } from "../lib/explorer";
+import { showMyNamesOn } from "../lib/ownNames";
 import { assessPassword, MIN_PASSWORD_LENGTH } from "../lib/password";
 import { useScreenCaptureBlock } from "../lib/screenCapture";
 import { defaultEndpoint } from "../lib/servers";
@@ -122,6 +123,52 @@ export function SettingsView() {
         </Field>
       </section>
 
+      {/* Names */}
+      <section className="rounded-2xl border border-line bg-card p-5">
+        <h2 className="mb-4 text-[14px] font-semibold">Names</h2>
+        <label className="flex cursor-pointer items-center gap-2.5">
+          <input
+            type="checkbox"
+            checked={settings.nameLookups}
+            onChange={(e) => void updateSettings({ nameLookups: e.target.checked })}
+            className="h-4 w-4 accent-accent"
+          />
+          <span className="text-[13px] font-medium text-muted">Look up .rxd names</span>
+        </label>
+        <p className="mt-2 text-[12px] text-faint">
+          On: a name you enter is looked up at rxdexplorer.com and radiantcore.org. Each sees the
+          name and this computer's IP address. Off: names are not looked up, and you paste an
+          address instead.
+        </p>
+        <label
+          className={`mt-4 flex items-center gap-2.5 ${settings.nameLookups ? "cursor-pointer" : "opacity-50"}`}
+        >
+          <input
+            type="checkbox"
+            checked={showMyNamesOn(settings)}
+            disabled={!settings.nameLookups}
+            onChange={(e) => void updateSettings({ showMyNames: e.target.checked })}
+            className="h-4 w-4 accent-accent"
+          />
+          <span className="text-[13px] font-medium text-muted">Show my names</span>
+        </label>
+        {!settings.nameLookups && (
+          <p className="mt-2 text-[12px] text-muted">
+            Name lookups are off, so the wallet does not ask for your names.
+          </p>
+        )}
+        <p className="mt-2 text-[12px] text-faint">
+          On: After unlocking, and again from time to time while you use the wallet, the wallet asks
+          rxdexplorer.com which names your used addresses and your current receive address hold, so
+          that server sees those addresses together. Each name found is then checked with
+          rxdexplorer.com and radiantcore.org, so both see which names your wallet holds.
+        </p>
+        <p className="mt-2 text-[12px] text-faint">
+          Off: Nothing is asked and no name is shown. Turning this on sends your used addresses and
+          your current receive address to rxdexplorer.com.
+        </p>
+      </section>
+
       {/* Notifications */}
       <section className="rounded-2xl border border-line bg-card p-5">
         <h2 className="mb-4 text-[14px] font-semibold">Notifications</h2>
@@ -144,8 +191,8 @@ export function SettingsView() {
           <p>Off: only the pulse inside the window.</p>
           <p>
             If no notification appears, check that notifications are allowed for Lumen in your
-            system's settings. On Windows they need the installed version on this PC: the portable
-            file alone cannot show them.
+            system's settings. On Windows they work best with the installed version on this PC: the
+            portable file alone may not show them.
           </p>
           <p>A missing notification does not mean no payment: open the wallet to be sure.</p>
         </div>

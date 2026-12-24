@@ -26,6 +26,7 @@
     "crypto-browserify": "^3.12.1",
     "events": "^3.3.0",
     "js-sha512": "0.8.0",
+    "qr": "0.7.2",
     "qrcode.react": "^4.2.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

@@ -14,6 +14,10 @@ export interface Settings {
   receiveIndex: number;
   /** Auto-lock after N minutes of inactivity; 0 = disabled. */
   autoLockMinutes: number;
+  /** Whether a .rxd name may be looked up. On unless the user switched it off. */
+  nameLookups: boolean;
+  /** "Show my names": true or false once the user chose, null until then. */
+  showMyNames: boolean | null;
   /** Whether an arrival is also shown outside the window. Off unless the user turned it on. */
   notifyArrivals: boolean;
 }
@@ -23,6 +27,8 @@ export const DEFAULT_SETTINGS: Settings = {
   customEndpoint: "",
   receiveIndex: 0,
   autoLockMinutes: 15,
+  nameLookups: true,
+  showMyNames: null,
   notifyArrivals: false,
 };
 
@@ -105,6 +111,14 @@ export function sanitizeSettings(raw: unknown): { settings: Settings; problems: 
     const n = v.autoLockMinutes;
     if (typeof n === "number" && AUTO_LOCK_CHOICES.includes(n)) settings.autoLockMinutes = n;
     else bad.push("auto-lock");
+  }
+  if (v.nameLookups !== undefined) {
+    if (typeof v.nameLookups === "boolean") settings.nameLookups = v.nameLookups;
+    else bad.push("name lookups");
+  }
+  if (v.showMyNames !== undefined) {
+    if (typeof v.showMyNames === "boolean" || v.showMyNames === null) settings.showMyNames = v.showMyNames;
+    else bad.push("show my names");
   }
   if (v.notifyArrivals !== undefined) {
     if (typeof v.notifyArrivals === "boolean") settings.notifyArrivals = v.notifyArrivals;

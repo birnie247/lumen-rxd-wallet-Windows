@@ -18,6 +18,7 @@ vi.mock("./QrModal", () => ({ QrModal: () => null }));
 import { OverviewView } from "./OverviewView";
 
 const arrivalShown = vi.fn();
+const checkOwnNames = vi.fn();
 const stopListening = vi.fn();
 let reducedMotion = false;
 
@@ -41,6 +42,8 @@ function setApp(arrivalPending: boolean) {
     settings: { network: "mainnet" },
     currentAddress: { address: "1BoatSLRHtKNngkdXEeobR76b53LETtpyT", index: 0, path: "m/44'/512'/0'/0/0" },
     newAddress: vi.fn(),
+    ownNames: [],
+    checkOwnNames,
     arrivalPending,
     arrivalShown,
     chain: null,
@@ -54,7 +57,7 @@ async function show(arrivalPending = true) {
   setApp(arrivalPending);
   let view!: ReturnType<typeof render>;
   await act(async () => {
-    view = render(<OverviewView />);
+    view = render(<OverviewView onOpenAddresses={vi.fn()} />);
   });
   return view;
 }
@@ -77,7 +80,7 @@ describe("The pulse on the balance card", () => {
     expect(arrivalShown).toHaveBeenCalledTimes(1);
 
     setApp(false);
-    await act(async () => view.rerender(<OverviewView />));
+    await act(async () => view.rerender(<OverviewView onOpenAddresses={vi.fn()} />));
     expect(pulsing()).toBe(true);
     fireEvent.animationEnd(card());
     expect(pulsing()).toBe(false);
@@ -85,7 +88,7 @@ describe("The pulse on the balance card", () => {
 
     // The next arrival pulses again.
     setApp(true);
-    await act(async () => view.rerender(<OverviewView />));
+    await act(async () => view.rerender(<OverviewView onOpenAddresses={vi.fn()} />));
     expect(pulsing()).toBe(true);
     expect(arrivalShown).toHaveBeenCalledTimes(2);
   });

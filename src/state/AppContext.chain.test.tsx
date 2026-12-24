@@ -132,6 +132,7 @@ function load(...history: HistoryItem[]): ScanResult {
     perAddress: {},
     listed: history.map((r) => r.txid),
     listedTokens: [],
+    walletAddresses: [],
   };
 }
 
