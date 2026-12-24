@@ -409,6 +409,36 @@ describe("a check that a row started", () => {
     expect(messages(peers[0])).toEqual([TIP_REQUEST, TIP_REQUEST]);
   });
 
+  it("asks no second operator for a row's check when the header walk itself failed", async () => {
+    const { svc } = makeService();
+    const failed: ChainResult = {
+      ...PASSED,
+      ok: false,
+      reason: `header ${T} does not meet its own proof-of-work target`,
+      merkleRoots: new Map(),
+    };
+    // With no answer kept.
+    vi.mocked(syncChain).mockResolvedValue(failed);
+    const first = svc.checkChain(false);
+    await settle();
+    expect(peers).toEqual([]);
+    expect(await first).toEqual(failed);
+
+    // With a new one kept: no answer could make that chain pass.
+    vi.mocked(syncChain).mockResolvedValue(PASSED);
+    await checkAnswered(svc, { height: T });
+    vi.mocked(syncChain).mockResolvedValue(failed);
+    const second = svc.checkChain(false);
+    await settle();
+    expect(peers.map(messages)).toEqual([[TIP_REQUEST]]);
+    expect(await second).toEqual(failed);
+
+    // Nor when the server did not answer the walk at all.
+    vi.mocked(syncChain).mockRejectedValue(new Error("<b>server text</b>"));
+    expect(await svc.checkChain(false)).toMatchObject({ ok: false, reason: "the server did not answer the check" });
+    expect(peers.map(messages)).toEqual([[TIP_REQUEST]]);
+  });
+
   it("keeps an answer the chain did not pass with, and forgets every answer on dispose", async () => {
     const { svc } = makeService();
     // Three blocks ahead of the chain: that check fails, and the chain then catches up.
