@@ -35,30 +35,34 @@ export function alreadyThere(seen: Seen | null, load: Load): Seen {
  * An old payment can enter the list late, so one in a block no newer than the
  * floor was there already. A row that is not bound waits for a later load:
  * until then the change of the wallet's own payment can look like money
- * received. A token waits with the row of its transaction, unless none of the
- * wallet's addresses is part of that transaction: then someone else sent it.
+ * received.
+ *
+ * A transaction is announced once, whatever its token outputs do: its row
+ * decides, and a token waits for that row. Only when none of the wallet's RXD
+ * addresses is part of the transaction does the token itself count, since
+ * someone else sent it. Such a token still counts as new when it is old and on
+ * an address added after the unlock settled, because a token holding carries
+ * no block height.
  */
 export function arrivals(seen: Seen, load: Load): { seen: Seen; arrived: boolean } {
-  const bound = load.history.filter((row) => row.bound);
-  const fresh = bound.filter((row) => !seen.ids.has(row.txid));
+  const fresh = load.history.filter((row) => row.bound && !seen.ids.has(row.txid));
   let arrived = fresh.some(
     (row) => row.direction === "received" && (row.height === 0 || row.height > seen.floor),
   );
 
-  const listed = new Set(load.listed);
-  const directions = new Map(bound.map((row) => [row.txid, row.direction]));
+  const ids = new Set([...seen.ids, ...fresh.map((row) => row.txid)]);
   const tokens = new Set(seen.tokens);
+  const listed = new Set(load.listed);
   for (const { txid, vout } of load.tokens) {
     const output = `${txid}:${vout}`;
     if (tokens.has(output)) continue;
-    const direction = listed.has(txid) ? directions.get(txid) : "received";
-    if (!direction) continue;
+    if (!ids.has(txid)) {
+      if (listed.has(txid)) continue;
+      ids.add(txid);
+      arrived = true;
+    }
     tokens.add(output);
-    if (direction === "received") arrived = true;
   }
 
-  return {
-    seen: { ids: new Set([...seen.ids, ...fresh.map((row) => row.txid)]), tokens, floor: seen.floor },
-    arrived,
-  };
+  return { seen: { ids, tokens, floor: seen.floor }, arrived };
 }

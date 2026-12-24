@@ -151,19 +151,17 @@ describe("tokens", () => {
     }
   });
 
-  it("fires for a token that comes with RXD from someone else", () => {
-    // The row itself is seen already, so only the token can fire here.
-    const seen: Seen = { ids: new Set([A, B]), tokens: new Set(), floor: 100 };
+  it("fires once for a token that comes with RXD from someone else", () => {
     const load: Load = {
       history: [row(B, 0), row(A, 100)],
       tokens: [holding(B)],
       listed: [A, B],
       listedTokens: [`${B}:0`],
     };
-    const after = arrivals(seen, load);
-    expect(after.arrived).toBe(true);
-    expect(after.seen.tokens.has(`${B}:0`)).toBe(true);
-    expect(arrivals(after.seen, load).arrived).toBe(false);
+    const first = arrivals(alreadyThere(null, UNLOCKED), load);
+    expect(first.arrived).toBe(true);
+    expect(first.seen.tokens.has(`${B}:0`)).toBe(true);
+    expect(arrivals(first.seen, load).arrived).toBe(false);
   });
 
   it("makes a token wait while its transaction's row is missing or not bound", () => {
@@ -186,6 +184,61 @@ describe("tokens", () => {
     const after = arrivals(notBound.seen, read);
     expect(after.arrived).toBe(true);
     expect(after.seen.tokens.has(`${B}:0`)).toBe(true);
+    expect(arrivals(after.seen, read).arrived).toBe(false);
+  });
+
+  it("does not fire again when a received transaction's token output shows up on a later load", () => {
+    const payment: Load = { ...EMPTY, history: [row(B, 0), row(A, 100)], listed: [A, B] };
+    const first = arrivals(alreadyThere(null, UNLOCKED), payment);
+    expect(first.arrived).toBe(true);
+
+    const withToken: Load = { ...payment, tokens: [holding(B)], listedTokens: [`${B}:0`] };
+    const after = arrivals(first.seen, withToken);
+    expect(after.arrived).toBe(false);
+    expect(after.seen.tokens.has(`${B}:0`)).toBe(true);
+  });
+
+  it("does not fire twice for two token outputs of one transaction seen on different loads", () => {
+    const throughItsRow: Load = { ...EMPTY, history: [row(B, 0), row(A, 100)], listed: [A, B] };
+    for (const base of [throughItsRow, UNLOCKED]) {
+      const one: Load = { ...base, tokens: [holding(B, 0)], listedTokens: [`${B}:0`] };
+      const first = arrivals(alreadyThere(null, UNLOCKED), one);
+      expect(first.arrived).toBe(true);
+
+      const two: Load = {
+        ...base,
+        tokens: [holding(B, 0), holding(B, 1)],
+        listedTokens: [`${B}:0`, `${B}:1`],
+      };
+      const after = arrivals(first.seen, two);
+      expect(after.arrived).toBe(false);
+      expect(after.seen.tokens.has(`${B}:1`)).toBe(true);
+    }
+  });
+
+  it("does not fire again when an unlisted token's transaction is later listed with a received row", () => {
+    const unlisted: Load = { ...UNLOCKED, tokens: [holding(B)], listedTokens: [`${B}:0`] };
+    const first = arrivals(alreadyThere(null, UNLOCKED), unlisted);
+    expect(first.arrived).toBe(true);
+    expect(first.seen.ids.has(B)).toBe(true);
+
+    const listed: Load = { ...unlisted, history: [row(B, 0), row(A, 100)], listed: [A, B] };
+    expect(arrivals(first.seen, listed).arrived).toBe(false);
+  });
+
+  it("does not fire for an old token that enters the list late with its received row", () => {
+    for (const height of [99, 100]) {
+      const load: Load = {
+        history: [row(A, 100), row(B, height)],
+        tokens: [holding(B)],
+        listed: [A, B],
+        listedTokens: [`${B}:0`],
+      };
+      const after = arrivals(alreadyThere(null, UNLOCKED), load);
+      expect(after.arrived).toBe(false);
+      expect(after.seen.ids.has(B)).toBe(true);
+      expect(after.seen.tokens.has(`${B}:0`)).toBe(true);
+    }
   });
 
   it("does not fire for a token output the index listed at unlock but the wallet could not read then", () => {
