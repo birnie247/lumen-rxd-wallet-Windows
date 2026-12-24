@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HDWallet, type ElectrumClient } from "@radiant-core/sdk";
-import { detectCoinTypeWith } from "./coinTypes";
+import { detectCoinType, detectCoinTypeWith } from "./coinTypes";
 import { GENESIS } from "./network";
+import { NO_SERVER_MESSAGE } from "./servers";
 import { TEST_MNEMONIC } from "../test/fixtures";
 
 const coin0 = new Set(
@@ -53,5 +54,36 @@ describe("coin-type detection", () => {
   it("refuses a server on another chain", async () => {
     const client = fakeClient(async () => [], GENESIS.testnet);
     await expect(detectCoinTypeWith(client, TEST_MNEMONIC, "mainnet")).rejects.toThrow(/testnet/);
+  });
+});
+
+describe("the server detection asks", () => {
+  const opened: string[] = [];
+  beforeEach(() => {
+    opened.length = 0;
+    // Records each address; its sockets never open.
+    vi.stubGlobal(
+      "WebSocket",
+      class {
+        constructor(url: string) {
+          opened.push(url);
+        }
+        addEventListener(type: string, listener: (ev: unknown) => void) {
+          if (type === "error") queueMicrotask(() => listener({}));
+        }
+        close() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is the endpoint it was given", async () => {
+    await expect(detectCoinType(TEST_MNEMONIC, "mainnet", "wss://rxdexplorer.com")).rejects.toThrow(/WebSocket error/);
+    expect(opened).toEqual(["wss://rxdexplorer.com"]);
+  });
+
+  it("refuses to detect on a network with no server", async () => {
+    await expect(detectCoinType(TEST_MNEMONIC, "testnet", "")).rejects.toThrow(NO_SERVER_MESSAGE);
+    expect(opened).toEqual([]);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { LockableElectrumClient } from "./client";
+import { NO_SERVER_MESSAGE } from "./servers";
 
 describe("LockableElectrumClient", () => {
   it("reports a reconnect once per new socket, however many callers were waiting", async () => {
@@ -18,5 +19,20 @@ describe("LockableElectrumClient", () => {
     expect(sockets).toBe(2);
     expect(onReconnect).toHaveBeenCalledTimes(1);
     client.lock();
+  });
+
+  it("refuses to connect or ask anything when it has no server", async () => {
+    const opened: string[] = [];
+    class NeverOpened {
+      constructor(url: string) {
+        opened.push(url);
+        throw new Error("opened a socket");
+      }
+    }
+    const client = new LockableElectrumClient({ network: "testnet", webSocketCtor: NeverOpened as never });
+    client.noServer = NO_SERVER_MESSAGE;
+    await expect(client.connect()).rejects.toThrow(NO_SERVER_MESSAGE);
+    await expect(client.request("server.features")).rejects.toThrow(NO_SERVER_MESSAGE);
+    expect(opened).toEqual([]);
   });
 });

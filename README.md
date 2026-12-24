@@ -142,7 +142,7 @@ and the in-app `src/assets/radiant-mark.png`.
    ├─ HD derivation (m/44'/512'/…)
    ├─ ref-safe funding selection
    ├─ tx build + signing (SIGHASH_ALL|FORKID)
-   └─ ElectrumX client ───────wss──────►  wss://electrumx.radiantcore.org:443
+   └─ ElectrumX client ───────wss──────►  wss://rxdexplorer.com
                                           https://radiantcore.org/api (WAVE)
 ```
 
@@ -246,6 +246,8 @@ Properties:
   selected or copied. A new wallet is saved only after three of its words are
   typed back.
 
+**The default server is the maintainer's own.** `rxdexplorer.com` is run by the author of this wallet. A wallet on the default server shows that server its addresses and its IP address, as any ElectrumX server sees them. If you would rather use another operator, enter its server in Settings, under Network & server.
+
 ### Password policy (NIST SP 800-63B §5.1.1)
 
 Implemented in `src/lib/password.ts` and enforced in the context layer, so no
@@ -271,7 +273,7 @@ count it was encrypted with.
 | Setting | Default |
 |---|---|
 | Network | mainnet (testnet available; expects your own ElectrumX) |
-| ElectrumX endpoint | `wss://electrumx.radiantcore.org:443` |
+| ElectrumX endpoint | `wss://rxdexplorer.com` |
 | WAVE resolution API | `https://radiantcore.org/api` |
 | Block explorer | `https://rxdexplorer.com` (`/tx/<id>`, `/address/<addr>`) |
 | HD coin type | `512` (SLIP-0044); `0` for legacy restores |

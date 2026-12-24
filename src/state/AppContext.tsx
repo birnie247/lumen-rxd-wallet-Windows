@@ -16,7 +16,7 @@ import {
   type ReactNode,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { HDWallet, type NetworkName } from "@radiant-core/sdk";
+import { HDWallet } from "@radiant-core/sdk";
 import { decryptPayload, encryptPayload, type VaultBlob } from "../lib/crypto";
 import { assessPassword } from "../lib/password";
 import {
@@ -30,6 +30,7 @@ import {
   SETTINGS_KEY,
   type Settings,
 } from "../lib/store";
+import { resolveEndpoint } from "../lib/servers";
 import { clampReceiveIndex, MAX_RECEIVE_INDEX } from "../lib/settings";
 
 /**
@@ -169,7 +170,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         network: s.network,
         coinType,
       });
-      return new WalletService(hd, s.receiveIndex, s.network, s.customEndpoint || undefined);
+      return new WalletService(hd, s.receiveIndex, s.network, resolveEndpoint(s));
     },
     [],
   );
@@ -584,10 +585,4 @@ export function friendly(e: unknown): string {
     return m.slice(0, 160) + "…";
   }
   return String(e);
-}
-
-/** Mirror of the SDK defaults, for placeholder display. */
-export function defaultEndpointFor(network: NetworkName): string {
-  if (network === "regtest") return "ws://localhost:50011";
-  return "wss://electrumx.radiantcore.org:443";
 }

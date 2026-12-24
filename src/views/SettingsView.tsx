@@ -3,7 +3,7 @@
  * (reveal phrase / change password / erase), and about/links.
  */
 import { useState } from "react";
-import { useApp, friendly, defaultEndpointFor } from "../state/AppContext";
+import { useApp, friendly } from "../state/AppContext";
 import {
   Button,
   ErrorNote,
@@ -20,6 +20,7 @@ import { SeedWords } from "../components/SeedWords";
 import { openExternal } from "../lib/explorer";
 import { assessPassword, MIN_PASSWORD_LENGTH } from "../lib/password";
 import { useScreenCaptureBlock } from "../lib/screenCapture";
+import { defaultEndpoint } from "../lib/servers";
 import { checkEndpoint } from "../lib/settings";
 
 export function SettingsView() {
@@ -28,6 +29,7 @@ export function SettingsView() {
   const [endpoint, setEndpoint] = useState(settings.customEndpoint);
   const [applying, setApplying] = useState(false);
   const [netError, setNetError] = useState<string | null>(null);
+  const defaultServer = defaultEndpoint(network);
 
   const apply = async () => {
     setApplying(true);
@@ -71,11 +73,11 @@ export function SettingsView() {
         </div>
         <Field
           label="ElectrumX server"
-          hint={endpoint.trim() ? "" : `default: ${defaultEndpointFor(network)}`}
+          hint={endpoint.trim() || !defaultServer ? "" : `default: ${defaultServer}`}
         >
           <input
             className={inputCls}
-            placeholder={defaultEndpointFor(network)}
+            placeholder={defaultServer || "wss://host:port"}
             value={endpoint}
             onChange={(e) => setEndpoint(e.target.value)}
             spellCheck={false}

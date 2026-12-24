@@ -39,7 +39,9 @@ vi.mock("../lib/walletService", () => ({
     probeForUsedAddresses = vi.fn(async () => null);
     subscribe = vi.fn(async () => undefined);
     dispose = vi.fn();
-    constructor() {
+    endpoint: unknown;
+    constructor(_hd: unknown, _receiveIndex: number, _network: string, endpoint: unknown) {
+      this.endpoint = endpoint;
       services.push(this);
     }
     onConnection() {}
@@ -175,5 +177,23 @@ describe("locking during work", () => {
       await Promise.all([refreshing, switching]);
     });
     expect(api.current.scan?.confirmed).toBe(2n);
+  });
+});
+
+describe("the server an unlocked wallet connects to", () => {
+  it.each([
+    ["the default on mainnet when none is typed", "mainnet", "", "wss://rxdexplorer.com"],
+    ["the typed one when there is one", "mainnet", "wss://my.node:50022", "wss://my.node:50022"],
+    ["none on testnet when none is typed", "testnet", "", ""],
+  ] as const)("is %s", async (_label, network, customEndpoint, expected) => {
+    const api = await mount();
+    await act(() => api.current.updateSettings({ network, customEndpoint }));
+    await act(async () => {
+      const unlocking = api.current.unlock("pw");
+      await waitFor(() => expect(services[0]?.scans.length).toBe(1));
+      services[0].scans[0].resolve(result(1n));
+      await unlocking;
+    });
+    expect(services[0].endpoint).toBe(expected);
   });
 });
