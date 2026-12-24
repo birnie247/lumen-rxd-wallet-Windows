@@ -21,14 +21,17 @@ export function passedOver(row: HistoryItem): boolean {
 }
 
 /**
- * The payments a proof would be asked for that the server lists above the tip
- * of a chain that passed, so that none could be asked: the chain it handed over
- * does not reach their block. A server could keep a payment there for as long
- * as it likes, so such a row is marked "not checked" and counted as well.
+ * The payments the wallet could read in full that have no result and that the
+ * server lists above the tip of a chain that passed: the chain it handed over
+ * does not reach their block, so no proof could be asked. A server could keep a
+ * payment there for as long as it likes, so such a row is marked "not checked"
+ * and counted as well. Every such row, not only the newest eight a proof is
+ * asked for: a row whose block has no header yet has no date either, and is
+ * sorted last, behind them.
  */
 export function aboveTip(history: HistoryItem[], chain: ChainResult | null): HistoryItem[] {
   if (!chain?.ok) return [];
-  return proofCandidates(history).filter((row) => row.verified === undefined && row.height > chain.tip);
+  return history.filter((row) => row.bound && row.verified === undefined && row.height > chain.tip);
 }
 
 /** What the chain check found, in one sentence; null before a check has finished. */

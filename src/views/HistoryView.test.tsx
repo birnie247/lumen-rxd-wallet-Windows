@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 
 const app = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 vi.mock("../state/AppContext", () => ({ useApp: () => app.current }));
@@ -19,7 +19,14 @@ const ABOVE_TIP =
 const WARN_MARK =
   "inline-flex items-center gap-1 rounded-full bg-warn/15 px-2 py-0.5 text-[10.5px] font-semibold text-warn";
 
-type Row = { txid?: string; height?: number; bound?: boolean; verified?: boolean; verifyNote?: string };
+type Row = {
+  txid?: string;
+  height?: number;
+  time?: number;
+  bound?: boolean;
+  verified?: boolean;
+  verifyNote?: string;
+};
 /** What the last check left: a chain that passed to `tip` (or did not: `chainOk`), or none; and the network. */
 type State = { tip?: number; chainOk?: boolean; network?: string };
 
@@ -129,14 +136,30 @@ describe("The mark on a history row", () => {
     expect(screen.queryByText("not checked")).toBeNull();
   });
 
-  it("marks above the tip only the rows a proof would be asked for: the newest eight of nine", () => {
+  it("marks every row above the tip, also beyond the eight a proof is asked for: nine of nine", () => {
     const nine = Array.from({ length: 9 }, (_, i) => ({ txid: `${i}`.repeat(64), height: 512_009 - i }));
     showAll(nine, { tip: 511_999 });
     const marks = screen.getAllByText("not checked");
-    expect(marks).toHaveLength(8);
+    expect(marks).toHaveLength(9);
     expect(marks.every((mark) => mark.title === ABOVE_TIP)).toBe(true);
-    // The ninth, the oldest, is the last row and has none.
-    expect(screen.getAllByRole("listitem")[8].textContent).not.toContain("not checked");
+  });
+
+  it("marks a payment above the checked tip even when eight newer-looking payments come before it", () => {
+    // A server that hands over no header above its own tip leaves that row without a date,
+    // so it is sorted last: behind the eight rows a proof is asked for.
+    const eight = Array.from({ length: 8 }, (_, i) => ({
+      txid: `${i}`.repeat(64),
+      height: 511_999 - i,
+      time: 1_800_000_000 - i * 300,
+      verified: true,
+    }));
+    showAll([...eight, { txid: "9".repeat(64), height: 512_000, time: 0 }], { tip: 511_999 });
+    const rows = screen.getAllByRole("listitem");
+    expect(rows).toHaveLength(9);
+    expect(rows[8].textContent).toContain("Unknown date");
+    expect(within(rows[8]).getByText("not checked").title).toBe(ABOVE_TIP);
+    expect(screen.getAllByText("not checked")).toHaveLength(1);
+    expect(screen.getAllByText("proven")).toHaveLength(8);
   });
 
   it("draws one mark, with its own reason, on a row above the tip that could not be read in full", () => {

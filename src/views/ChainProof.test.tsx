@@ -156,14 +156,14 @@ describe("chainSentence", () => {
     );
   });
 
-  it("counts as above the tip no payment in the checked tip's block or below it, none a proof would not be asked for, and none when the chain failed", () => {
+  it("counts as above the tip every payment above it, also beyond the eight a proof is asked for, but none in the tip's block or below it, and none when the chain failed", () => {
     const waiting = [row(512_340), row(512_339)];
     expect(chainSentence({ chain: passed, proofs: { checked: 0, proven: 0 }, history: waiting })).toBe(
       `Chain verified to block 512,340 — transactions not proven yet. ${BALANCE}`,
     );
     const nine = Array.from({ length: 9 }, (_, i) => row(512_349 - i));
     expect(chainSentence({ chain: passed, proofs: { checked: 0, proven: 0 }, history: nine })).toBe(
-      `Chain verified to block 512,340 — transactions not proven yet. 8 confirmed payments are listed in blocks the checked chain does not reach yet and were not checked. ${BALANCE}`,
+      `Chain verified to block 512,340 — transactions not proven yet. 9 confirmed payments are listed in blocks the checked chain does not reach yet and were not checked. ${BALANCE}`,
     );
     expect(chainSentence({ chain: failed, proofs: null, history: [row(512_341)] })).toBe(FAILED_SENTENCE);
   });
