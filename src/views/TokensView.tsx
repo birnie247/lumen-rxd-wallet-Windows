@@ -26,9 +26,9 @@ import { openExternal, explorerTxUrl } from "../lib/explorer";
 export function TokensView() {
   const { scan } = useApp();
   const [transferring, setTransferring] = useState<TokenHolding | null>(null);
-  // A card opens the dialog; under an open dialog it does nothing. The keyboard
-  // still reaches the cards there, and a review that took another card's token
-  // would show that token beside a transfer signed for the first.
+  // A card opens the dialog; under an open dialog it does nothing. The dialog keeps
+  // the cards out of reach, and this does not rely on that: a review that took
+  // another card's token would show that token beside a transfer signed for the first.
   const startTransfer = (token: TokenHolding) => setTransferring((open) => open ?? token);
 
   if (!scan) return null;

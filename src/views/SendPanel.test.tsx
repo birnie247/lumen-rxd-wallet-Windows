@@ -147,7 +147,7 @@ describe("names in Send", () => {
     enterAmount();
     await lookUp("ryan.rxd");
     await pressReview();
-    await lookUp("anna.rxd"); // the keyboard reaches it: the dialog only keeps the mouse away
+    await lookUp("anna.rxd"); // the open review keeps the field out of reach: here it is edited all the same
     expect(screen.getByText("Name").nextElementSibling!.textContent).toBe("ryan.rxd");
   });
 
@@ -308,7 +308,7 @@ describe("the password on the review", () => {
       fireEvent.click(sendButton());
     });
     expect(review().disabled).toBe(true);
-    fireEvent.click(review()); // the keyboard reaches it: the dialog only keeps the mouse away
+    fireEvent.click(review()); // the open review keeps the button out of reach: here it is pressed all the same
     expect(app.current.prepareSend).toHaveBeenCalledTimes(1);
     // So are the fields, while it is being sent.
     expect((recipient() as HTMLInputElement).disabled).toBe(true);

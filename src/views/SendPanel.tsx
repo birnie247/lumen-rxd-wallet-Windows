@@ -39,7 +39,8 @@ export function SendPanel() {
     onLinkAmount: (photons) => setAmount(amountText(photons)),
   });
   const [plan, setPlan] = useState<PaymentPlan | null>(null);
-  // The name `plan` pays, if any: the keyboard can still edit the field behind the review.
+  // The name `plan` pays, if any, kept with the plan. The open review keeps the field
+  // behind it out of reach, and the name it shows does not rely on that.
   const [planName, setPlanName] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   // The earlier payment that `sendError` has just said went out.
@@ -190,8 +191,8 @@ export function SendPanel() {
 
       <div className="mt-3 flex items-center justify-between text-[12px] text-faint">
         <span>The exact network fee is shown before you confirm.</span>
-        {/* Off while a review is open, which it stays until its payment has been sent:
-            the dialog keeps the mouse away from this button, not the keyboard. */}
+        {/* Off while a review is open, which it stays until its payment has been sent.
+            The open review keeps this button out of reach, and this does not rely on that. */}
         <button
           className="text-accent hover:brightness-110 disabled:opacity-40"
           onClick={() => void review()}
