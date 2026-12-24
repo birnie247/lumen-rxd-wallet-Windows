@@ -25,7 +25,7 @@ const svc = vi.hoisted(() => ({
   built: 0,
   calls: [] as string[],
   scans: [] as Pending<unknown>[],
-  checks: [] as Pending<unknown>[],
+  checks: [] as (Pending<unknown> & { fresh: boolean })[],
   proofs: [] as (Pending<unknown> & { rows: unknown[]; tip: number })[],
   onChange: null as (() => void) | null,
   onBlock: null as (() => void) | null,
@@ -75,7 +75,7 @@ vi.mock("../lib/walletService", () => {
         svc.built += 1;
       }
       scan = () => pending("scan", svc.scans, {});
-      checkChain = () => counted("checkChain", svc.checks, {});
+      checkChain = (fresh: boolean) => counted("checkChain", svc.checks, { fresh });
       proveRows = (rows: unknown[], chain: { tip: number }) =>
         counted("proveRows", svc.proofs, { rows, tip: chain.tip });
       async watchBlocks(onBlock: () => void) {
@@ -794,6 +794,75 @@ describe("a minute between checks", () => {
     await startUnlock(api);
     await wait(MINUTE);
     expect(count("checkChain")).toBe(1);
+  });
+});
+
+describe("asking the second operator", () => {
+  const NO_ANSWER = "the server did not answer the check";
+  /** For each check so far, whether the service was told to ask the second operator afresh. */
+  const fresh = () => svc.checks.map((check) => check.fresh);
+
+  it("asks afresh for the first check of a session, for Refresh and for a check a new block starts", async () => {
+    const api = await unlocked(row(1, BASE + 1));
+    await settleChain(failed(NO_ANSWER));
+    await pressRefresh(api);
+    await settleScan(load(row(1, BASE + 1)));
+    await settleChain(failed(NO_ANSWER));
+    await wait(MINUTE);
+    await newBlock();
+    expect(fresh()).toEqual([true, true, true]);
+  });
+
+  it("asks afresh for the check that takes a row's place when Refresh is pressed while it runs", async () => {
+    const api = await unlocked(row(1, 0));
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    await liveUpdate(row(1, BASE + 1));
+    await pressRefresh(api);
+    await settleScan(load(row(1, BASE + 1)));
+    await settleChain(passed(BASE + 5));
+    expect(fresh()).toEqual([true, false, true]);
+  });
+
+  it("uses the last answer for a check that a row without a result starts", async () => {
+    await unlocked(row(1, 0));
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    await liveUpdate(row(1, BASE + 1)); // a scan shows it confirmed
+    expect(fresh()).toEqual([true, false]);
+    await settleChain(passed(BASE + 5));
+    await liveUpdate(row(2, BASE + 2), row(1, BASE + 1)); // another comes while the proofs are fetched
+    await settleProofs();
+    await wait(MINUTE);
+    expect(fresh()).toEqual([true, false, false]);
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    await liveUpdate(row(3, BASE + 6), row(2, BASE + 2), row(1, BASE + 1)); // and one above the checked tip
+    expect(fresh()).toEqual([true, false, false, false]);
+  });
+
+  it("uses the last answer for the one further check of a row above the tip", async () => {
+    await unlocked(row(1, BASE + 6));
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    expect(fresh()).toEqual([true, false]);
+  });
+
+  it("asks afresh when a block asked for a held check, whoever else did", async () => {
+    await unlocked(row(2, 0), row(1, BASE + 1));
+    await pass(BASE + 5, [1]);
+    // A row asks first, then a block.
+    await liveUpdate(row(2, BASE + 2), row(1, BASE + 1));
+    await newBlock();
+    await wait(MINUTE);
+    expect(fresh()).toEqual([true, true]);
+    await pass(BASE + 5, [1]);
+    // A block asks first, then a row.
+    await newBlock();
+    await liveUpdate(row(3, BASE + 3), row(2, BASE + 2), row(1, BASE + 1));
+    expect(vi.getTimerCount()).toBe(1);
+    await wait(MINUTE);
+    expect(fresh()).toEqual([true, true, true]);
   });
 });
 

@@ -143,6 +143,8 @@ const FETCH_CONCURRENCY = 8;
 const RESCAN_DEBOUNCE_MS = 2000;
 /** How long another operator's server gets to connect, and then to answer. */
 const SECOND_OPINION_TIMEOUT_MS = 5_000;
+/** How long another operator's tip stands in for asking again, in a check that a row started. */
+const SECOND_OPINION_KEPT_MS = 5 * 60_000;
 /** BIP44 gap limit — stop discovering after this many consecutive unused addresses. */
 const GAP_LIMIT = 20;
 /** Hard cap so a pathological chain can never scan forever. */
@@ -223,6 +225,8 @@ export class WalletService {
   private onBlock: (() => void) | null = null;
   /** Connections to other operators, asked for the chain tip and nothing else. */
   private secondClients: LockableElectrumClient[] = [];
+  /** The last usable tip another operator gave, and when it came. */
+  private secondTip: { tip: number; at: number } | null = null;
 
   /**
    * `endpoint` is the server to use, from resolveEndpoint(); "" means the
@@ -728,22 +732,35 @@ export class WalletService {
     }, RESCAN_DEBOUNCE_MS);
   }
 
-  /** The header chain from the pinned block to the tip, tied to another operator's tip. Never rejects. */
-  async checkChain(): Promise<ChainResult> {
-    const [chain, tip] = await Promise.all([
-      // The error can carry the server's own words, so it is not passed on.
-      syncChain(this.client).catch(
-        (): ChainResult => ({
-          ok: false,
-          tip: 0,
-          tipHash: "",
-          checked: 0,
-          reason: "the server did not answer the check",
-          merkleRoots: new Map(),
-        }),
-      ),
-      this.independentTip(),
-    ]);
+  /**
+   * The header chain from the pinned block to the tip, tied to another
+   * operator's tip. Never rejects. `fresh`: ask that operator now. Without it,
+   * its last answer is used when that is at most five minutes old and the chain
+   * passes with it: a check that one of the wallet's own payments started would
+   * otherwise show the operator, by when it asks, which block that payment is in.
+   */
+  async checkChain(fresh: boolean): Promise<ChainResult> {
+    // The error can carry the server's own words, so it is not passed on.
+    const walk = syncChain(this.client).catch(
+      (): ChainResult => ({
+        ok: false,
+        tip: 0,
+        tipHash: "",
+        checked: 0,
+        reason: "the server did not answer the check",
+        merkleRoots: new Map(),
+      }),
+    );
+    const kept = this.secondTip;
+    if (!fresh && kept) {
+      const age = Date.now() - kept.at;
+      // A negative age: the clock was set back.
+      if (age >= 0 && age <= SECOND_OPINION_KEPT_MS) {
+        const anchored = anchorChain(await walk, kept.tip);
+        if (anchored.ok) return anchored;
+      }
+    }
+    const [chain, tip] = await Promise.all([walk, this.independentTip()]);
     return anchorChain(chain, tip);
   }
 
@@ -768,7 +785,10 @@ export class WalletService {
         this.secondClients.push(client);
       }
       const tip = await this.askTip(client);
-      if (tip !== null) return tip;
+      if (tip !== null) {
+        this.secondTip = { tip, at: Date.now() };
+        return tip;
+      }
       this.dropSecondClient(client);
     }
     return null;
@@ -1053,5 +1073,6 @@ export class WalletService {
     this.client.lock();
     for (const client of this.secondClients) client.lock();
     this.secondClients = [];
+    this.secondTip = null;
   }
 }

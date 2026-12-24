@@ -317,6 +317,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * the last one started, so that the wallet's own server cannot make checks run
    * back to back. Asked for earlier, it is held, by one timer, and starts when
    * the minute is up if it is still wanted.
+   *
+   * A check that only a row asked for leaves the second operator alone where
+   * the service can (see `checkChain`): a question a few seconds after a block
+   * would tell that operator which block holds one of the wallet's payments.
    */
   const startCheck = useCallback(async (by: CheckAsker) => {
     const svc = serviceRef.current;
@@ -349,12 +353,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     clearTimeout(heldCheckRef.current?.timer);
     heldCheckRef.current = null;
     const session = sessionRef.current;
-    for (;;) {
+    // Only Refresh asks for a check while one runs, so the one that takes its place is Refresh's.
+    for (let replaced = false; ; replaced = true) {
       const seq = checkSeqRef.current;
       checkStartedAtRef.current = Date.now();
       // For a row above the last checked tip, this is the one further check.
       const further = rowAboveTip();
-      const result = await svc.checkChain();
+      const result = await svc.checkChain(by !== "row" || replaced);
       // The session is over: what is in the refs belongs to the next one.
       if (session !== sessionRef.current) return;
       if (seq !== checkSeqRef.current) continue;

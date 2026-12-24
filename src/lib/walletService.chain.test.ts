@@ -104,8 +104,8 @@ function makeService() {
 }
 
 /** Run a check that the first operator answers with `result`, on a new or a kept connection. */
-async function checkAnswered(svc: WalletService, result: unknown): Promise<ChainResult> {
-  const check = svc.checkChain();
+async function checkAnswered(svc: WalletService, result: unknown, fresh = true): Promise<ChainResult> {
+  const check = svc.checkChain(fresh);
   await settle();
   const peer = peers[peers.length - 1];
   if (peer.readyState === 0) peer.open();
@@ -154,7 +154,7 @@ describe("checking the chain", () => {
 
   it("is not verified when no other operator answers", async () => {
     const { svc } = makeService();
-    const check = svc.checkChain();
+    const check = svc.checkChain(true);
     await settle();
     peers[0].fail();
     await settle();
@@ -189,7 +189,7 @@ describe("checking the chain", () => {
 
   it("scans while a check waits for the other operator", async () => {
     const { svc } = makeService();
-    const check = svc.checkChain();
+    const check = svc.checkChain(true);
     await settle();
     expect(peers).toHaveLength(1);
     await expect(svc.scan()).resolves.toMatchObject({ confirmed: 0n });
@@ -202,7 +202,7 @@ describe("checking the chain", () => {
 describe("asking another operator for the tip", () => {
   it("asks radiant4people first, and radiantcore only when that does not answer", async () => {
     const { svc } = makeService();
-    const check = svc.checkChain();
+    const check = svc.checkChain(true);
     await settle();
     expect(peers.map((p) => p.url)).toEqual([RADIANT4PEOPLE]);
     peers[0].fail();
@@ -217,7 +217,7 @@ describe("asking another operator for the tip", () => {
   it("gives a server five seconds to connect and five to answer", async () => {
     const { svc } = makeService();
     const done = vi.fn();
-    void svc.checkChain().then(done);
+    void svc.checkChain(true).then(done);
     await vi.advanceTimersByTimeAsync(4_999);
     expect(peers).toHaveLength(1);
     expect(peers[0].closed).toBe(false);
@@ -238,7 +238,7 @@ describe("asking another operator for the tip", () => {
     "takes the next operator after an answer without a usable height: %j",
     async (unusable) => {
       const { svc } = makeService();
-      const check = svc.checkChain();
+      const check = svc.checkChain(true);
       await settle();
       peers[0].open();
       await settle();
@@ -270,7 +270,7 @@ describe("asking another operator for the tip", () => {
     expect(messages(peers[0])).toEqual([TIP_REQUEST, TIP_REQUEST]);
 
     // The third time it does not answer, and the next operator refuses.
-    const check = svc.checkChain();
+    const check = svc.checkChain(true);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(peers[0].closed).toBe(true);
     peers[1].fail();
@@ -284,7 +284,7 @@ describe("asking another operator for the tip", () => {
 describe("the second connection and the lock", () => {
   it("closes a connection that is still connecting when the wallet locks, and opens no other", async () => {
     const { svc } = makeService();
-    const check = svc.checkChain();
+    const check = svc.checkChain(true);
     await settle();
     svc.dispose();
     expect(peers[0].closed).toBe(true);
@@ -297,7 +297,7 @@ describe("the second connection and the lock", () => {
 
   it("closes a connection whose socket was not made yet when the wallet locked", async () => {
     const { svc } = makeService();
-    const check = svc.checkChain();
+    const check = svc.checkChain(true);
     svc.dispose(); // in the same turn: the SDK makes the socket a moment later
     await settle();
     expect(peers.filter((p) => !p.closed)).toEqual([]);
@@ -307,7 +307,7 @@ describe("the second connection and the lock", () => {
 
   it("asks no other operator when the wallet locks while it waits for an answer", async () => {
     const { svc } = makeService();
-    const check = svc.checkChain();
+    const check = svc.checkChain(true);
     await settle();
     peers[0].open();
     await settle();
@@ -326,7 +326,7 @@ describe("the second connection and the lock", () => {
     svc.dispose();
     expect(peers[0].closed).toBe(true);
     await vi.advanceTimersByTimeAsync(60_000);
-    await svc.checkChain();
+    await svc.checkChain(true);
     expect(peers).toHaveLength(1);
   });
 });
@@ -336,7 +336,7 @@ describe("a kept connection that is not open", () => {
     const { svc } = makeService();
     await checkAnswered(svc, { height: T });
     peers[0].startClosing();
-    const check = svc.checkChain();
+    const check = svc.checkChain(true);
     await settle();
     peers[0].closeArrives();
     peers[1].open();
@@ -350,9 +350,9 @@ describe("a kept connection that is not open", () => {
 
   it("gives each of two checks that overlap its answer, and the lock closes what they opened", async () => {
     const { svc } = makeService();
-    const first = svc.checkChain();
+    const first = svc.checkChain(true);
     await settle();
-    const second = svc.checkChain(); // the first is still connecting
+    const second = svc.checkChain(true); // the first is still connecting
     await settle();
     expect(peers[0].closed).toBe(true);
     const open = peers.filter((p) => !p.closed);
@@ -365,6 +365,65 @@ describe("a kept connection that is not open", () => {
     expect(peers[0].sent).toEqual([]);
     svc.dispose();
     expect(peers.filter((p) => !p.closed)).toEqual([]);
+  });
+});
+
+describe("a check that a row started", () => {
+  it("asks no second operator for a check a row started within five minutes of the last answer", async () => {
+    const { svc } = makeService();
+    await checkAnswered(svc, { height: T + 1 });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    const check = svc.checkChain(false);
+    await settle();
+    expect(peers.map(messages)).toEqual([[TIP_REQUEST]]);
+    expect(await check).toEqual(PASSED);
+    expect(syncChain).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again when the kept answer is older than five minutes, or would fail the check", async () => {
+    const { svc } = makeService();
+    await checkAnswered(svc, { height: T });
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 1);
+    expect((await checkAnswered(svc, { height: T }, false)).ok).toBe(true);
+    expect(messages(peers[0])).toEqual([TIP_REQUEST, TIP_REQUEST]);
+
+    // The chain is now three blocks past the answer just kept: only a new one can pass it.
+    vi.mocked(syncChain).mockResolvedValue({ ...PASSED, tip: T + 3 });
+    expect((await checkAnswered(svc, { height: T + 3 }, false)).ok).toBe(true);
+    expect(messages(peers[0])).toEqual([TIP_REQUEST, TIP_REQUEST, TIP_REQUEST]);
+    expect(peers).toHaveLength(1);
+  });
+
+  it("asks again when the clock was set back since the last answer", async () => {
+    const { svc } = makeService();
+    await checkAnswered(svc, { height: T });
+    vi.setSystemTime(Date.now() - 60_000);
+    expect((await checkAnswered(svc, { height: T }, false)).ok).toBe(true);
+    expect(messages(peers[0])).toEqual([TIP_REQUEST, TIP_REQUEST]);
+  });
+
+  it("asks afresh for any other check, however new the kept answer is", async () => {
+    const { svc } = makeService();
+    await checkAnswered(svc, { height: T });
+    expect((await checkAnswered(svc, { height: T + 3 })).ok).toBe(false);
+    expect(messages(peers[0])).toEqual([TIP_REQUEST, TIP_REQUEST]);
+  });
+
+  it("keeps an answer the chain did not pass with, and forgets every answer on dispose", async () => {
+    const { svc } = makeService();
+    // Three blocks ahead of the chain: that check fails, and the chain then catches up.
+    expect((await checkAnswered(svc, { height: T + 3 })).ok).toBe(false);
+    vi.mocked(syncChain).mockResolvedValue({ ...PASSED, tip: T + 2 });
+    const check = svc.checkChain(false);
+    await settle();
+    expect(peers.map(messages)).toEqual([[TIP_REQUEST]]);
+    expect((await check).ok).toBe(true);
+
+    svc.dispose();
+    expect(await svc.checkChain(false)).toMatchObject({
+      ok: false,
+      reason: "no independent server could confirm the chain tip",
+    });
   });
 });
 
