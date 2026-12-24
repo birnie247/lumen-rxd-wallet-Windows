@@ -4,6 +4,8 @@ import {
   ftScript,
   nftScript,
   p2pkhScript,
+  parseFtScript,
+  parseNftScript,
   radiantjs,
   type DerivedKey,
 } from "@radiant-core/sdk";
@@ -142,6 +144,30 @@ describe("transferring a token", () => {
     expect(tx.outputs[0].script.toHex()).toBe(ftScript(OTHER_ADDRESS, REF));
     expect(BigInt(tx.outputs[0].satoshis)).toBe(21_000_000n);
     expect(plan.fee).toBeGreaterThanOrEqual(BigInt(plan.hex.length / 2) * 10_000n);
+  });
+
+  it.each(["nft", "ft"] as const)(
+    "shows the token's destination read back from the signed transaction (%s)",
+    (kind) => {
+      const svc = makeWallet();
+      const token = holding(svc.addresses[0], kind, 1000n);
+      const funding = [utxoFor(svc.addresses[0], RXD)];
+      const plan = svc.buildTokenTransfer(funding, token, ` ${OTHER_ADDRESS} `);
+      const script = new radiantjs.Transaction(plan.hex).outputs[0].script.toHex();
+      const { addressHash } = kind === "nft" ? parseNftScript(script) : parseFtScript(script);
+      expect(p2pkhScript(plan.to)).toBe(`76a914${addressHash}88ac`);
+      expect(plan.to).toBe(OTHER_ADDRESS);
+    },
+  );
+
+  it("names its first fee input, never the token, as its coin", () => {
+    const svc = makeWallet();
+    const token = holding(svc.addresses[0], "nft", 1000n);
+    const funding = [{ ...utxoFor(svc.addresses[0], RXD), vout: 5 }];
+    const plan = svc.buildTokenTransfer(funding, token, OTHER_ADDRESS);
+    const [tokenInput, feeInput] = new radiantjs.Transaction(plan.hex).inputs;
+    expect(tokenInput.prevTxId.toString("hex")).toBe(token.txid);
+    expect(plan.coin).toBe(`${feeInput.prevTxId.toString("hex")}:${feeInput.outputIndex}`);
   });
 
   it("refuses a 3… (P2SH) destination, which would burn the token", () => {

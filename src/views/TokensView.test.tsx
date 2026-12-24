@@ -75,7 +75,7 @@ describe("TokensView", () => {
   });
 
   it("shows the signed transfer for review, and broadcasts only on confirm", async () => {
-    const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft };
+    const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft, coin: `${"c0".repeat(32)}:0` };
     const prepareTransfer = vi.fn().mockResolvedValue(plan);
     const broadcastPayment = vi.fn().mockResolvedValue({ txid: plan.txid, fee: plan.fee });
     setApp({ prepareTransfer, broadcastPayment });
@@ -100,7 +100,7 @@ describe("TokensView", () => {
   });
 
   it("needs the password to transfer, and keeps the review open when it is wrong", async () => {
-    const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft };
+    const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft, coin: `${"c0".repeat(32)}:0` };
     const broadcastPayment = vi.fn().mockRejectedValue(new NotSentError("Incorrect password"));
     setApp({ prepareTransfer: vi.fn().mockResolvedValue(plan), broadcastPayment });
     render(<TokensView />);
@@ -122,7 +122,7 @@ describe("TokensView", () => {
 });
 
 describe("the recipient of a token transfer", () => {
-  const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft };
+  const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft, coin: `${"c0".repeat(32)}:0` };
 
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());

@@ -55,7 +55,7 @@ vi.mock("../lib/walletService", () => ({
 
 import { AppProvider, NotSentError, useApp } from "./AppContext";
 
-const PLAN = { hex: "00", txid: "ab".repeat(32), to: "1y", amount: 1n, fee: 1n, change: 0n, outputs: [] };
+const PLAN = { hex: "00", txid: "ab".repeat(32), to: "1y", amount: 1n, fee: 1n, change: 0n, outputs: [], coin: `${"c0".repeat(32)}:0` };
 
 beforeEach(() => {
   disk.clear();

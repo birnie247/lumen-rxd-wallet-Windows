@@ -53,6 +53,7 @@ const PLAN = {
   fee: 2_260_000n,
   change: 47_740_000n,
   outputs: [],
+  coin: `${"c0".repeat(32)}:0`,
 };
 
 describe("names in Send", () => {

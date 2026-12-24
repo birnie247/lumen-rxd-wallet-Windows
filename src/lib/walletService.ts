@@ -37,7 +37,7 @@ import {
 } from "@radiant-core/sdk";
 import { checkAddress } from "./address";
 import { LockableElectrumClient, WalletLockedError } from "./client";
-import { checkServerChain } from "./network";
+import { checkServerChain, type ChainName } from "./network";
 import { NO_SERVER_MESSAGE } from "./servers";
 import { bodyMatchesTxid } from "./txid";
 
@@ -83,6 +83,7 @@ export interface TokenHolding {
 export interface PaymentPlan {
   hex: string;
   txid: string;
+  /** The address the signed transaction pays, read back from it. */
   to: string;
   amount: bigint;
   /** Inputs minus outputs of the signed transaction. */
@@ -90,16 +91,21 @@ export interface PaymentPlan {
   /** What the transaction pays back to this wallet (0 for Max). */
   change: bigint;
   outputs: { address: string | null; value: bigint; own: boolean }[];
+  /** One plain RXD coin this transaction spends, as "<txid>:<vout>": its first RXD input. */
+  coin: string;
 }
 
 /** A signed token transfer, for the review sheet. */
 export interface TokenTransferPlan {
   hex: string;
   txid: string;
+  /** The address the signed transaction pays, read back from it. */
   to: string;
   /** Inputs minus outputs of the signed transaction. */
   fee: bigint;
   token: TokenHolding;
+  /** One plain RXD coin this transaction spends, as "<txid>:<vout>": its first RXD input. */
+  coin: string;
 }
 
 export interface PerAddress {
@@ -142,6 +148,11 @@ export function tokenScriptHashesFor(address: string): { kind: "nft" | "ft"; has
       zeroRefs(kind === "nft" ? nftScript(address, ZERO_REF) : ftScript(address, ZERO_REF)),
     ),
   }));
+}
+
+/** The signed transaction does not send what was asked, where it was asked. */
+function wrongDestination(): Error {
+  return new Error("Internal error: the signed transaction does not pay the address entered");
 }
 
 /** Run `fn` over `items`, at most `limit` at a time, stopping at the first failure. */
@@ -190,8 +201,8 @@ export class WalletService {
   private headerTimeCache = new Map<number, number | undefined>();
   /** Addresses found by the gap-limit walk (both chains); used to classify txs. */
   private _discovered: DerivedKey[] = [];
-  /** The server has said it serves this wallet's chain, on the current socket. */
-  private chainChecked = false;
+  /** The chain the server has shown it serves, on the current socket. */
+  private chain: ChainName | null = null;
   /** Scripthashes subscribed for live updates, and what to call on a change. */
   private watched = new Set<string>();
   private onChange: (() => void) | null = null;
@@ -213,7 +224,7 @@ export class WalletService {
     this.client = new LockableElectrumClient({ ...(endpoint ? { endpoint } : { network }), webSocketCtor });
     if (!endpoint) this.client.noServer = NO_SERVER_MESSAGE;
     this.client.onReconnect = () => {
-      this.chainChecked = false;
+      this.chain = null;
       this.resubscribe();
     };
     // Derive BOTH the external (receive, change=0) and internal (change, change=1)
@@ -234,16 +245,28 @@ export class WalletService {
     return this._external[this._external.length - 1];
   }
 
+  /**
+   * The first receive address: public, and different for every recovery phrase
+   * and coin type. Stands for the wallet.
+   */
+  get firstAddress(): string {
+    return this._external[0].address;
+  }
+
   /** Network fee floor (photons/byte). */
   get feeRate(): bigint {
     return MIN_RELAY_FEE_RATE[this.network];
   }
 
-  /** Ask the server which chain it serves, once per socket. */
-  private async ensureChain(): Promise<void> {
-    if (this.chainChecked) return;
-    await checkServerChain(this.client, this.network);
-    this.chainChecked = true;
+  /**
+   * The chain this connection has shown it serves. Asks the server when this
+   * connection has not been asked yet, and throws when it is not the wallet's.
+   */
+  async provenChain(): Promise<ChainName> {
+    // Connect first: a dropped socket forgets its chain only once a new one opens.
+    await this.client.connect();
+    this.chain ??= await checkServerChain(this.client, this.network);
+    return this.chain;
   }
 
   /**
@@ -252,8 +275,7 @@ export class WalletService {
    * address, and the caller keeps showing the previous scan.
    */
   async scan(): Promise<ScanResult> {
-    await this.client.connect();
-    await this.ensureChain();
+    await this.provenChain();
 
     // 1) Gap-limit discovery across BOTH chains, driven by history (so spent
     //    but previously used addresses are recognised). This is what lets us
@@ -592,8 +614,7 @@ export class WalletService {
     gapLimit = 20,
     maxAddresses = 200,
   ): Promise<number | null> {
-    await this.client.connect();
-    await this.ensureChain();
+    await this.provenChain();
     const initialStart = this._external.length; // = receiveIndex + 1
     let start = initialStart;
     let highest: number | null = null;
@@ -746,6 +767,10 @@ export class WalletService {
       network: this.network,
     });
 
+    const [paidOutput] = new radiantjs.Transaction(built.hex).outputs;
+    const paidTo = this.scriptToAddress(paidOutput.script.toHex());
+    if (paidTo !== destination) throw wrongDestination();
+
     const inputValue = inputs.reduce((sum, u) => sum + u.value, 0n);
     const own = this.ownAddresses();
     const outputs = built.outputs.map((o) => {
@@ -758,12 +783,13 @@ export class WalletService {
     return {
       hex: built.hex,
       txid: built.txid,
-      to: destination,
+      to: paidTo,
       amount,
       fee,
       // What the transaction pays back, not coin selection's estimate of it.
       change: paid - amount,
       outputs,
+      coin: `${inputs[0].txid}:${inputs[0].vout}`,
     };
   }
 
@@ -802,6 +828,8 @@ export class WalletService {
       return wif;
     });
 
+    const tokenScript =
+      token.kind === "nft" ? nftScript(destination, ref) : ftScript(destination, ref);
     const built = buildTx({
       address: this.currentAddress.address, // RXD change destination
       wif: wifs,
@@ -814,20 +842,35 @@ export class WalletService {
           script: u.script || undefined,
         })),
       ],
-      outputs: [
-        {
-          script: token.kind === "nft" ? nftScript(destination, ref) : ftScript(destination, ref),
-          value: token.value,
-        },
-      ],
+      outputs: [{ script: tokenScript, value: token.value }],
       addChange: true,
       feeRate: this.feeRate,
       network: this.network,
     });
 
+    const [tokenOutput] = new radiantjs.Transaction(built.hex).outputs;
+    const signedScript: string = tokenOutput.script.toHex();
+    const { addressHash } =
+      token.kind === "nft" ? parseNftScript(signedScript) : parseFtScript(signedScript);
+    const paidTo = this.scriptToAddress(`76a914${addressHash}88ac`);
+    if (
+      !paidTo ||
+      signedScript !== tokenScript ||
+      BigInt(tokenOutput.satoshisBN.toString()) !== token.value
+    ) {
+      throw wrongDestination();
+    }
+
     const inputValue = token.value + feeInputs.reduce((sum, u) => sum + u.value, 0n);
     const paid = built.outputs.reduce((sum, o) => sum + o.value, 0n);
-    return { hex: built.hex, txid: built.txid, to: destination, fee: inputValue - paid, token };
+    return {
+      hex: built.hex,
+      txid: built.txid,
+      to: paidTo,
+      fee: inputValue - paid,
+      token,
+      coin: `${feeInputs[0].txid}:${feeInputs[0].vout}`,
+    };
   }
 
   /**
@@ -837,9 +880,11 @@ export class WalletService {
    * never matched it). Any other failure is thrown: the payment may still have
    * reached the network, so the caller keeps its txid and asks paymentKnown
    * before another payment is built, or the next refresh's change could pay
-   * twice.
+   * twice. Nothing is sent before the server has shown it serves this wallet's
+   * chain.
    */
   async broadcastPayment(plan: { hex: string; txid: string }): Promise<string> {
+    await this.provenChain();
     let reply: unknown;
     try {
       reply = await this.client.broadcastTx(plan.hex);
@@ -860,9 +905,11 @@ export class WalletService {
   /**
    * Whether a payment whose broadcast failed reached the network: true when
    * the server has it, false when it has never seen it. Throws when that
-   * cannot be told, and the payment then stays unsettled.
+   * cannot be told, and the payment then stays unsettled. A server on another
+   * chain has never seen it either, so the chain is checked first.
    */
   async paymentKnown(txid: string): Promise<boolean> {
+    await this.provenChain();
     let raw: unknown;
     try {
       raw = await this.client.request("blockchain.transaction.get", txid);
