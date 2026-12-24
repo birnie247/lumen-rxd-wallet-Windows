@@ -6,8 +6,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-/** Whether the wallet's window has the focus. True when that cannot be told. */
+/**
+ * Whether the wallet's window has the focus. True when that cannot be told.
+ * The page is asked first: on Windows the window's own flag is false while the
+ * web view inside it holds the focus, which is whenever the wallet is in use.
+ */
 export async function windowFocused(): Promise<boolean> {
+  if (document.hasFocus()) return true;
   try {
     return await getCurrentWindow().isFocused();
   } catch {
@@ -15,7 +20,10 @@ export async function windowFocused(): Promise<boolean> {
   }
 }
 
-/** Calls back when the window gains or loses the focus. Resolves to a function that stops it. */
+/**
+ * Calls back when the window gains or loses the focus. Resolves to a function
+ * that stops it. Rejects when the window cannot be listened to.
+ */
 export async function onWindowFocus(callback: (focused: boolean) => void): Promise<() => void> {
   return getCurrentWindow().onFocusChanged(({ payload }) => callback(payload));
 }

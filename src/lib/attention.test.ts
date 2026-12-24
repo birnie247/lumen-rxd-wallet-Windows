@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
 const win = vi.hoisted(() => ({ isFocused: vi.fn(), onFocusChanged: vi.fn() }));
 const invoke = vi.hoisted(() => vi.fn());
@@ -7,14 +8,29 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 import { announceArrival, onWindowFocus, windowFocused } from "./attention";
 
+let pageHasFocus: MockInstance<() => boolean>;
+
 beforeEach(() => {
+  pageHasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
   win.isFocused.mockReset();
   win.onFocusChanged.mockReset();
   invoke.mockReset();
 });
+afterEach(() => pageHasFocus.mockRestore());
 
 describe("the window's focus", () => {
-  it("says whether the window has the focus", async () => {
+  it("counts as focused when the page has the focus, whatever the window says", async () => {
+    pageHasFocus.mockReturnValue(true);
+    win.isFocused.mockResolvedValue(false);
+    expect(await windowFocused()).toBe(true);
+  });
+
+  it("does not count as focused when neither the page nor the window has the focus", async () => {
+    win.isFocused.mockResolvedValue(false);
+    expect(await windowFocused()).toBe(false);
+  });
+
+  it("asks the window when the page does not have the focus", async () => {
     win.isFocused.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     expect(await windowFocused()).toBe(false);
     expect(await windowFocused()).toBe(true);
