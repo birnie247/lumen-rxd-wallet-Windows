@@ -14,6 +14,8 @@ export interface Settings {
   receiveIndex: number;
   /** Auto-lock after N minutes of inactivity; 0 = disabled. */
   autoLockMinutes: number;
+  /** Whether an arrival is also shown outside the window. Off unless the user turned it on. */
+  notifyArrivals: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -21,6 +23,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customEndpoint: "",
   receiveIndex: 0,
   autoLockMinutes: 15,
+  notifyArrivals: false,
 };
 
 /** The choices Settings offers. */
@@ -102,6 +105,10 @@ export function sanitizeSettings(raw: unknown): { settings: Settings; problems: 
     const n = v.autoLockMinutes;
     if (typeof n === "number" && AUTO_LOCK_CHOICES.includes(n)) settings.autoLockMinutes = n;
     else bad.push("auto-lock");
+  }
+  if (v.notifyArrivals !== undefined) {
+    if (typeof v.notifyArrivals === "boolean") settings.notifyArrivals = v.notifyArrivals;
+    else bad.push("arrival notifications");
   }
   return {
     settings,
