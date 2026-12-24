@@ -188,6 +188,13 @@ export function RecipientField({ control, label = "Recipient" }: { control: Reci
   // A read outlives the render it started in: its text goes to the control of the latest one.
   const latest = useRef(control);
   latest.current = control;
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   /** Read a picture into the field. `otherText` is what the clipboard held beside it. */
   async function readPicture(picture: File, otherText = "") {
@@ -196,6 +203,8 @@ export function RecipientField({ control, label = "Recipient" }: { control: Reci
     setPictureError(null);
     const edits = control.edits();
     const read = await readQrFromImage(picture);
+    // The field has left the screen: what it held is being reviewed, or is gone.
+    if (!mounted.current) return;
     setReading(false);
     // The field was edited while the picture was read: the newer input wins.
     if (latest.current.edits() !== edits) return;

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { P2SH_ADDRESS, makeWallet, OTHER_ADDRESS } from "../test/fixtures";
@@ -483,6 +484,41 @@ describe("a picture of a QR code", () => {
     expect(input().value).toBe(SECOND_ADDRESS);
     expect(page()).toBe("RecipientQR picture");
     expect(button().disabled).toBe(false);
+  });
+
+  it.each([
+    ["an address", says(ADDRESS)],
+    ["no code", noCode],
+  ])("drops a picture's answer when the field has left the screen: %s", async (_, read) => {
+    let answer!: (read: QrRead) => void;
+    readPicture.mockReturnValue(new Promise((r) => (answer = r)));
+    // The token transfer's field goes when its confirm step opens; its control stays in use.
+    const offer = vi.fn(() => null);
+    const setText = vi.fn();
+    function Leaving({ shown }: { shown: boolean }) {
+      control = useRecipient({ network: "mainnet", lookupsEnabled: true, onLinkAmount, resolve });
+      return shown ? <RecipientField control={{ ...control, offer, setText }} /> : null;
+    }
+    const { rerender } = render(<Leaving shown />);
+    await paste([picture()], "ryan.rxd");
+    expect(readPicture).toHaveBeenCalledTimes(1);
+    rerender(<Leaving shown={false} />);
+    await act(async () => answer(read));
+    expect(offer).not.toHaveBeenCalled();
+    expect(setText).not.toHaveBeenCalled();
+    expect(control.text).toBe("");
+  });
+
+  it("fills the field in React's strict mode, which mounts it twice", async () => {
+    readPicture.mockResolvedValue(says(ADDRESS));
+    render(
+      <StrictMode>
+        <Harness network="mainnet" lookupsEnabled />
+      </StrictMode>,
+    );
+    await choose(picture());
+    expect(input().value).toBe(ADDRESS);
+    expect(button().textContent).toBe("QR picture");
   });
 
   it("can read the same file twice in a row", async () => {
