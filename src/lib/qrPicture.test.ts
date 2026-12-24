@@ -508,6 +508,24 @@ describe("readQrFromImage", () => {
     expect(slice.mock.calls).toEqual([[0, HEADER_BYTES]]);
   });
 
+  it("hands the tools a picture of the kind its bytes are, whatever type the file states", async () => {
+    for (const stated of ["image/svg+xml", "application/pdf", "image/jpeg", ""]) {
+      const tools = toolsFor(100, 100, () => code);
+      const bytes = pngHeader(100, 100);
+      await readQrFromImage(new File([bytes], "code.svg", { type: stated }), tools);
+      for (const [given] of [...tools.size.mock.calls, ...tools.pixels.mock.calls]) {
+        expect(given.type).toBe("image/png");
+        expect(new Uint8Array(await given.arrayBuffer())).toEqual(bytes);
+      }
+      expect(tools.size).toHaveBeenCalledTimes(1);
+      expect(tools.pixels).toHaveBeenCalledTimes(1);
+    }
+    const jpegTools = toolsFor(100, 100, () => code);
+    await readQrFromImage(new Blob([jpeg(frame(0xc0, 100, 100))], { type: "image/png" }), jpegTools);
+    expect(jpegTools.size.mock.calls[0][0].type).toBe("image/jpeg");
+    expect(jpegTools.pixels.mock.calls[0][0].type).toBe("image/jpeg");
+  });
+
   it("says so when there is no code", async () => {
     expect(await readQrFromImage(png(100, 100), toolsFor(100, 100, () => nothing))).toEqual({
       ok: false,

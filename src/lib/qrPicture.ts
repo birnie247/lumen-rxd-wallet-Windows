@@ -251,14 +251,16 @@ async function readPicture(blob: Blob, tools: PictureTools, signal: AbortSignal)
     const size = pixelSize(header, kind);
     if (!size) return refuse("That picture could not be opened.");
     if (size.width * size.height > MAX_PIXELS) return refuse("That picture is too large.");
-    const shown = await tools.size(blob);
+    // A webview picks its image reader by the stated type: state the kind that the bytes have.
+    const picture = new Blob([blob], { type: `image/${kind}` });
+    const shown = await tools.size(picture);
     signal.throwIfAborted();
     if (shown.width * shown.height > MAX_PIXELS) return refuse("That picture is too large.");
 
     // Its own size first: a small code in a large screenshot is lost when scaled down.
     const first = Math.min(Math.max(size.width, size.height), MAX_SIDE);
     for (const side of [first, ...SMALLER_SIDES.filter((smaller) => smaller < first)]) {
-      const pixels = await tools.pixels(blob, side);
+      const pixels = await tools.pixels(picture, side);
       signal.throwIfAborted();
       const text = await tools.decode(pixels, signal);
       signal.throwIfAborted();
