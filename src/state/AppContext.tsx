@@ -32,14 +32,23 @@ import {
 } from "../lib/store";
 import { resolveEndpoint } from "../lib/servers";
 import { clampReceiveIndex, MAX_RECEIVE_INDEX } from "../lib/settings";
-import { entryFor, idsOf, readsBack, readUnsettled, unsettledKey, type UnsettledMap } from "../lib/unsettled";
+import {
+  aDayOld,
+  afterAnswer,
+  entryFor,
+  idsOf,
+  readsBack,
+  readUnsettled,
+  unsettledKey,
+  type UnsettledMap,
+} from "../lib/unsettled";
 
 /**
  * The record of payments with no clear answer yet, one per wallet and chain
  * (lib/unsettled.ts). A payment is put there before it is sent and stays
- * until the server has answered: it may have gone out, so it is asked about
- * before any new payment is built, whatever happened in between (lock, server
- * switch, restart).
+ * until the wallet knows what became of it: it may have gone out, so it is
+ * asked about before any new payment is built, whatever happened in between
+ * (lock, server switch, restart).
  */
 const UNSETTLED_KEY = "unsettledPayment";
 import {
@@ -109,11 +118,20 @@ interface AppApi {
 /** A payment stopped before it was broadcast: nothing was sent. */
 export class NotSentError extends Error {}
 
-/** An earlier payment turned out to have gone out. The caller shows `message`, then calls forgetEarlierPayment(txid). */
+/**
+ * An earlier payment turned out to have gone out. The caller shows `message`,
+ * then calls forgetEarlierPayment(txid). `followed` says that later payments
+ * were tried on its coin: those did not go through, and the message says so.
+ */
 export class EarlierPaymentSentError extends Error {
-  constructor(readonly txid: string) {
+  constructor(
+    readonly txid: string,
+    followed = false,
+  ) {
     super(
-      `Your previous payment went out after all (transaction ${txid}). Check your balance before sending again.`,
+      followed
+        ? `An earlier payment of yours went out after all (transaction ${txid}). The payments you made after it used the same coin and did not go through. Check your history before sending again.`
+        : `Your previous payment went out after all (transaction ${txid}). Check your balance before sending again.`,
     );
   }
 }
@@ -163,12 +181,36 @@ function loadUnsettled(key: string): Promise<UnsettledMap> {
 function recordUnsettled(key: string, payment: { txid: string; coin: string }): Promise<void> {
   return inTurn(async () => {
     const stored = await readRecord(key);
-    const entry = entryFor(payment, stored[key]);
+    const entry = entryFor(payment, stored[key], Date.now());
     // A backstop: the wallet service builds well-formed entries. One that would
-    // be dropped when read back, or read without its earlier payments, is no
-    // record, and nothing may be sent on it.
+    // be dropped when read back, or read without its earlier payments or its
+    // time, is no record, and nothing may be sent on it.
     if (!readsBack(entry)) throw new Error("The payment record is not well formed");
     await saveKey(UNSETTLED_KEY, { ...stored, [key]: entry });
+  });
+}
+
+/** Stores the records, or nothing at all once none is left. */
+async function storeRecord(map: UnsettledMap): Promise<void> {
+  if (Object.keys(map).length > 0) await saveKey(UNSETTLED_KEY, map);
+  else await removeKey(UNSETTLED_KEY);
+}
+
+/**
+ * The server answered for the payment `txid` with its ID. If the record under
+ * `key` is that payment's, it is removed when it names no earlier payments.
+ * With earlier ones it stays, marked answered: the answer does not say which
+ * of the payments on that coin the network will confirm.
+ */
+function answeredUnsettled(key: string, txid: string): Promise<void> {
+  return inTurn(async () => {
+    const map = await readRecord(key);
+    const entry = map[key];
+    if (entry?.txid !== txid) return;
+    const kept = afterAnswer(entry);
+    if (kept) map[key] = kept;
+    else delete map[key];
+    await storeRecord(map);
   });
 }
 
@@ -183,8 +225,7 @@ function forgetUnsettled(key: string, txid: string, { orEarlier = false } = {}):
     const entry = map[key];
     if (!entry || !(orEarlier ? idsOf(entry) : [entry.txid]).includes(txid)) return;
     delete map[key];
-    if (Object.keys(map).length > 0) await saveKey(UNSETTLED_KEY, map);
-    else await removeKey(UNSETTLED_KEY);
+    await storeRecord(map);
   });
 }
 
@@ -196,9 +237,28 @@ function holdsCoin(scan: ScanResult, coin: string): boolean {
   return scan.utxos.some((u) => coinOf(u) === coin);
 }
 
-/** Whether a refresh lists the payment `txid` among the wallet's transactions, however the server spelled it. */
+/** Whether a refresh lists the transaction `txid` among the wallet's own, however the server spelled it. */
 function listsPayment(scan: ScanResult, txid: string): boolean {
   return scan.listed.some((id) => id.toLowerCase() === txid);
+}
+
+/**
+ * Whether a refresh shows that the server knows `coin`, spent or not: it
+ * lists the transaction that made it. A server that does not is behind the
+ * coin itself, and shows the same picture as if something else had spent it.
+ */
+function knowsCoin(scan: ScanResult, coin: string): boolean {
+  return listsPayment(scan, coin.slice(0, 64));
+}
+
+/**
+ * Whether a refresh shows the payment `txid` in a block: a history row for
+ * it with a height. The scan makes a row only from a body it has read and
+ * checked against the ID, so the server does have the payment; the height is
+ * the server's word.
+ */
+function confirmedIn(scan: ScanResult, txid: string): boolean {
+  return scan.history.some((row) => row.height > 0 && row.txid.toLowerCase() === txid);
 }
 
 const Ctx = createContext<AppApi | null>(null);
@@ -533,13 +593,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * only be behind, with the payment still on its way. The wallet refreshes
    * and looks for the coin the payment spends. While that coin is unspent, the
    * next payment has to spend it too, and only one of the two can ever confirm.
+   * Once the coin is gone the server is asked once more: a payment can reach
+   * it between its answers. The record is let go only when the server knows
+   * the coin itself, so that something else must have spent it. A server that
+   * does not know the coin is behind it, and is waited for, a day at most.
    *
    * The record names every payment that was tried on that coin, not only the
-   * latest: the one that went out may be an earlier one. The server is asked
-   * about each of them, and the refreshed history is searched for each. Before
-   * they are forgotten because something else spent the coin, the server is
-   * asked once more: a payment can reach it between its answer about the
-   * history and its answer about the coins.
+   * latest. With more than one, that the server has one of them does not say
+   * which the network will confirm: only one of them in a block settles it.
+   * Until then the next payment is built on the coin while the server has
+   * none of them, and waits while it has one.
    *
    * Gives what the next payment is built from: the refreshed scan, when there
    * was a refresh, in place of the one on screen, and the coin it has to spend.
@@ -561,46 +624,101 @@ export function AppProvider({ children }: { children: ReactNode }) {
       await sendsEnded();
       const earlier = (await loadUnsettled(key))[key];
       if (!earlier) return {};
-      // Every payment on record for the coin, the oldest first.
+      // Every payment on record for the coin, the oldest first. The last is the entry's own.
       const ids = idsOf(earlier);
+      const { txid: own, coin } = earlier;
       /** The first of them the server has, asked one after the other. Throws when it cannot say. */
-      const knownToServer = async () => {
+      const firstTheServerHas = async () => {
         for (const txid of ids) if (await svc.paymentKnown(txid)) return txid;
         return undefined;
       };
       const wentOut = (txid: string) => {
         void doRescan();
         // Still on record: the user has not been told yet (forgetEarlierPayment).
-        return new EarlierPaymentSentError(txid);
+        return new EarlierPaymentSentError(txid, txid !== own);
       };
-      const known = await knownToServer();
-      if (known) throw wentOut(known);
-      // Never seen, any of them. A record from an older version names no coin to check that against.
-      if (earlier.coin === undefined) {
-        await forgetUnsettled(key, earlier.txid);
-        return {};
+      const refresh = async () => {
+        try {
+          return await svc.scan();
+        } catch {
+          // Nothing is decided, and the payments stay on record. The service
+          // refuses once the wallet has locked or changed: this review then
+          // belongs to the old one, as above.
+          if (session !== sessionRef.current) throw new Error("Wallet is locked");
+          throw new Error("Couldn't check your earlier payment: the wallet could not refresh. Try again.");
+        }
+      };
+      /**
+       * The coin `spent` is gone, and nothing shows that a payment on record
+       * took it. A server that knows the coin shows that something else did,
+       * and none of them can confirm any more. One that does not know it may
+       * only be behind: it is waited for while the record is under a day old.
+       * (A coin whose own transaction the network dropped would otherwise
+       * hold the wallet up for good.)
+       */
+      const letGo = async (refreshed: ScanResult, spent: string) => {
+        if (!knowsCoin(refreshed, spent) && !aDayOld(earlier, Date.now())) {
+          throw new Error(
+            "Couldn't check your earlier payment: this server does not know the coin it spent yet. Try again in a few minutes, or use another server.",
+          );
+        }
+        await forgetUnsettled(key, own);
+        // The form's coins and Max catch up with what this review builds from.
+        void doRescan();
+        return { refreshed };
+      };
+
+      if (ids.length === 1) {
+        // One payment on record. The server has it: it went out.
+        if (await svc.paymentKnown(own)) throw wentOut(own);
+        // Never seen. A record from an older version names no coin to check that against.
+        if (coin === undefined) {
+          await forgetUnsettled(key, own);
+          return {};
+        }
+        const refreshed = await refresh();
+        // Unspent: it has not gone out, as far as this server knows.
+        if (holdsCoin(refreshed, coin)) return { refreshed, mustSpend: coin };
+        // Gone. The payment may have reached the server since: asked once more.
+        if (await svc.paymentKnown(own)) throw wentOut(own);
+        // The history names it, and the server does not have it. The server
+        // knows the ID from the wallet's own question, so its list alone does
+        // not show that the payment went out.
+        if (listsPayment(refreshed, own)) {
+          throw new Error("Couldn't check your earlier payment: the server's answers do not agree. Try again.");
+        }
+        return letGo(refreshed, coin);
       }
-      let refreshed: ScanResult;
-      try {
-        refreshed = await svc.scan();
-      } catch {
-        // Nothing is decided, and the payments stay on record. The service
-        // refuses once the wallet has locked or changed: this review then
-        // belongs to the old one, as above.
-        if (session !== sessionRef.current) throw new Error("Wallet is locked");
-        throw new Error("Couldn't check your earlier payment: the wallet could not refresh. Try again.");
+
+      // Several payments on the coin. The server is asked about every one of
+      // them, but having one does not say which the network will confirm.
+      let serverHasOne = false;
+      for (const txid of ids) if (await svc.paymentKnown(txid)) serverHasOne = true;
+      const refreshed = await refresh();
+      const confirmed = ids.find((txid) => confirmedIn(refreshed, txid));
+      // The entry's own payment is in a block, and the screen said "broadcast" when the server answered for it.
+      if (confirmed === own && earlier.answered) {
+        await forgetUnsettled(key, own);
+        return { refreshed };
       }
-      // Unspent: none of them has gone out, as far as this server knows.
-      if (holdsCoin(refreshed, earlier.coin)) return { refreshed, mustSpend: earlier.coin };
-      // Gone. One that the history lists went out after all, as when the server knows it.
-      const listed = ids.find((txid) => listsPayment(refreshed, txid));
-      if (listed) throw wentOut(listed);
-      // So did one that reached the server between its two answers: asked once more.
-      const arrived = await knownToServer();
-      if (arrived) throw wentOut(arrived);
-      // Something else spent the coin, so none of them can confirm any more.
-      await forgetUnsettled(key, earlier.txid);
-      return { refreshed };
+      if (confirmed !== undefined) throw wentOut(confirmed);
+      // None is in a block. The server has none of them and the coin is unspent: the next payment spends it too.
+      if (!serverHasOne && coin !== undefined && holdsCoin(refreshed, coin)) return { refreshed, mustSpend: coin };
+      // The server has one of them, or lists one, or has one when asked once
+      // more: one is on its way, and which is not known yet. (Several payments
+      // with no coin are not a record this wallet writes; nothing is decided
+      // for them either.)
+      if (
+        serverHasOne ||
+        ids.some((txid) => listsPayment(refreshed, txid)) ||
+        coin === undefined ||
+        (await firstTheServerHas()) !== undefined
+      ) {
+        throw new Error(
+          "The wallet cannot tell yet which of your recent payments the network accepted. Try again after the next block (a few minutes).",
+        );
+      }
+      return letGo(refreshed, coin);
     },
     [doRescan],
   );
@@ -660,9 +778,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         // Any outcome but the server's answer leaves it on record.
         const txid = await svc.broadcastPayment(plan);
-        // It is out. A record that cannot be removed now is asked about, and
-        // found sent, before the next payment.
-        await forgetUnsettled(key, txid).catch(() => undefined);
+        // The server has it. Its record goes, unless earlier payments on its
+        // coin are still open. A record that cannot be changed now is asked
+        // about before the next payment.
+        await answeredUnsettled(key, txid).catch(() => undefined);
         void doRescan();
         return { txid, fee: plan.fee };
       } finally {
