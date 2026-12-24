@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import chain from "../test/chain.json";
 import pinned from "../test/pinned.json";
 import type { ChainResult, Checkpoint } from "./spv";
+import spvSource from "./spv.ts?raw";
 import type { HistoryItem } from "./walletService";
 
 /** The module remembers the chain it verified, so every test gets a fresh copy. */
@@ -286,6 +287,13 @@ describe("the chain check", () => {
       tip: 479446,
       reason: "header 479447 lowers difficulty beyond this build's tolerance",
     });
+  });
+
+  // No header in the fixture tells a bound of 2 from one of 3, so the line itself
+  // is pinned: this number bounds how cheaply a chain could be forged.
+  it("allows a target at most 2 times the pinned block's when a caller gives no bound", () => {
+    const line = spvSource.split(/\r?\n/).find((text) => text.startsWith("const MAX_TARGET_FACTOR"));
+    expect(line).toBe("const MAX_TARGET_FACTOR = 2n;");
   });
 
   it("refuses a tip behind the pinned block", async () => {

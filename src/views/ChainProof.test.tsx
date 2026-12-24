@@ -171,6 +171,18 @@ describe("The notice", () => {
     expect(notice.getByText(FAILED_SENTENCE)).toBeTruthy();
   });
 
+  it("puts a failed proof on the page too, with the count first", () => {
+    setApp({ proofs: { checked: 3, proven: 2 }, line: UNVERIFIED });
+    render(<ChainNotice onChangeServer={vi.fn()} />);
+    const notice = within(screen.getByRole("alert"));
+    expect(notice.getByText("Not verified")).toBeTruthy();
+    expect(
+      notice.getByText(
+        "2 of 3 confirmed transactions proven. The chain itself is verified to block 512,340. Your balance is what the server reports; it is not proven.",
+      ),
+    ).toBeTruthy();
+  });
+
   it.each<[string, LineState | null]>([
     ["verified", VERIFIED],
     ["checking", CHECKING],
