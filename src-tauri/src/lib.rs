@@ -2,10 +2,32 @@ mod lock_signal;
 mod storage;
 
 use tauri::Manager;
+use tauri_plugin_notification::NotificationExt;
+
+/// What the notification says. Fixed here, so that the page cannot put an
+/// amount, an address or a name into a notification.
+const ARRIVAL_TITLE: &str = "Lumen RXD Wallet";
+const ARRIVAL_BODY: &str = "New activity in your wallet";
 
 #[tauri::command]
 fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Shows the one fixed notification and asks the main window for attention
+/// (a flashing taskbar button on Windows, a bouncing Dock icon on a Mac).
+/// Takes nothing from the page. A failure to show is not reported.
+#[tauri::command]
+fn announce_arrival(app: tauri::AppHandle) {
+    let _ = app
+        .notification()
+        .builder()
+        .title(ARRIVAL_TITLE)
+        .body(ARRIVAL_BODY)
+        .show();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
 }
 
 /// The app's own pages: `tauri://localhost` (macOS), `http://tauri.localhost`
@@ -48,6 +70,7 @@ pub fn run() {
         }))
         .plugin(navigation_guard())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             // The folder tauri-plugin-store used, so existing wallets open as before.
             let dir = app.path().app_data_dir()?;
@@ -57,6 +80,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_version,
+            announce_arrival,
             storage::storage_get,
             storage::storage_set,
             storage::storage_delete
