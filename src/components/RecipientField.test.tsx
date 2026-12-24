@@ -294,6 +294,9 @@ describe("a disabled field", () => {
     await lookUp("ryan.rxd");
     update({ disabled: true });
     expect(input().disabled).toBe(true);
+    expect([...input().classList]).toEqual(
+      expect.arrayContaining(["disabled:opacity-60", "disabled:cursor-not-allowed"]),
+    );
     expect(useButton().disabled).toBe(true);
 
     type("anna.rxd");
