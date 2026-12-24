@@ -845,6 +845,20 @@ describe("asking the second operator", () => {
     expect(fresh()).toEqual([true, false]);
   });
 
+  it("leaves a held check to the row that asked for it when a block comes with no reason of its own", async () => {
+    const api = await unlocked(row(1, 0));
+    await pass(BASE + 5);
+    await liveUpdate(row(1, BASE + 1));
+    expect(held()).toBe(true);
+    // Within five minutes of a check that ended verified: only the row gives this block a reason to check.
+    await newBlock();
+    expect(vi.getTimerCount()).toBe(1);
+    await wait(MINUTE);
+    expect(fresh()).toEqual([true, false]);
+    await pass(BASE + 5);
+    expect(marks(api)).toEqual({ 1: true });
+  });
+
   it("asks afresh when a block asked for a held check, whoever else did", async () => {
     await unlocked(row(2, 0), row(1, BASE + 1));
     await pass(BASE + 5, [1]);

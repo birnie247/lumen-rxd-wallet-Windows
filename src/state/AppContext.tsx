@@ -389,13 +389,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /**
    * The server announced a block: check again, unless a check ended verified a
-   * short while ago and every row it could prove has its result.
+   * short while ago. In that time only a row without a result is a reason to
+   * check, and a check that is held already stays its row's: this block would
+   * only make it ask the second operator again.
    */
   const onNewBlock = useCallback(() => {
     // A row that was left above the checked tip may be in this block.
     leftAboveRef.current = false;
     if (checkSeqRef.current === 0 || checkRunningRef.current) return;
-    if (verifiedAtRef.current !== null && rowsWithoutResult().length === 0) {
+    if (verifiedAtRef.current !== null && (rowsWithoutResult().length === 0 || heldCheckRef.current)) {
       const since = Date.now() - verifiedAtRef.current;
       if (since >= 0 && since <= CHECK_EVERY_MS) return; // negative: the clock was set back
     }
