@@ -446,7 +446,8 @@ describe("a picture of a QR code", () => {
     expect(button().disabled).toBe(true);
 
     await choose(picture());
-    expect(await paste([picture()], SECOND_ADDRESS)).toBe(false);
+    // The browser pastes the clipboard's text itself, which this paste event alone does not do.
+    expect(await paste([picture()], SECOND_ADDRESS)).toBe(true);
     expect(readPicture).toHaveBeenCalledTimes(1);
     expect(input().value).toBe("");
 

@@ -216,6 +216,7 @@ export function RecipientField({ control, label = "Recipient" }: { control: Reci
   }
 
   function onPaste(e: ClipboardEvent<HTMLInputElement>) {
+    if (reading) return; // the browser pastes the text, if there is any
     const picture = pastedPicture(e.clipboardData);
     if (!picture) return;
     e.preventDefault();
