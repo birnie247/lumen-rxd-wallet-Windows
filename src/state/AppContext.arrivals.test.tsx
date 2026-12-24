@@ -489,6 +489,16 @@ describe("the notification outside the window", () => {
     expect(attention.announceArrival).toHaveBeenCalledTimes(2);
   });
 
+  it("tells the system again after the computer's clock is set back", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: START });
+    saveSettings({ notifyArrivals: true });
+    await unlocked();
+    await liveUpdate(load([received(1), received(2)]));
+    vi.setSystemTime(START - 3_600_000);
+    await liveUpdate(load([received(1), received(2), received(3)]));
+    expect(attention.announceArrival).toHaveBeenCalledTimes(2);
+  });
+
   it("does not use up the minute on an arrival seen in a focused window", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: START });
     saveSettings({ notifyArrivals: true });

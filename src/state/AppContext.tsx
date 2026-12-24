@@ -201,7 +201,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /** Tell the system something arrived, if the user wants that and is not looking at the window. */
   const announce = useCallback(async () => {
-    const recently = () => Date.now() - announcedAtRef.current < ANNOUNCE_EVERY_MS;
+    const recently = () => {
+      const since = Date.now() - announcedAtRef.current;
+      return since >= 0 && since < ANNOUNCE_EVERY_MS; // negative: the clock was set back
+    };
     if (!settingsRef.current.notifyArrivals || recently()) return;
     const session = sessionRef.current;
     const focused = await windowFocused();
