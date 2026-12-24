@@ -16,27 +16,13 @@ export interface Pixels {
   data: Uint8ClampedArray;
 }
 
-function tryDecode(pixels: Pixels): string | null {
+/** The text of the QR code in these pixels, or null when there is none. Pure: no DOM. */
+export function decodePixels(pixels: Pixels): string | null {
   try {
     return decodeQR(pixels);
   } catch {
     return null; // how the decoder says that it found nothing
   }
-}
-
-function swapDarkAndLight({ width, height, data }: Pixels): Pixels {
-  const swapped = new Uint8ClampedArray(data);
-  for (let i = 0; i < swapped.length; i += 4) {
-    swapped[i] = 255 - swapped[i];
-    swapped[i + 1] = 255 - swapped[i + 1];
-    swapped[i + 2] = 255 - swapped[i + 2];
-  }
-  return { width, height, data: swapped };
-}
-
-/** The text of the QR code in these pixels, or null when there is none. Pure: no DOM. */
-export function decodePixels(pixels: Pixels): string | null {
-  return tryDecode(pixels) ?? tryDecode(swapDarkAndLight(pixels));
 }
 
 /** The picture formats the wallet reads. */
