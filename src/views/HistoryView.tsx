@@ -37,6 +37,9 @@ export function HistoryView() {
 }
 
 export function HistoryRow({ item, network }: { item: HistoryItem; network: NetworkName }) {
+  const { chain } = useApp();
+  // How far under the checked tip the row was: a proof in the newest blocks is a weak one.
+  const depth = chain?.ok ? chain.tip - item.height + 1 : null;
   const incoming = item.direction === "received";
   const outgoing = item.direction === "sent";
   const amount = item.net < 0n ? -item.net : item.net;
@@ -73,7 +76,10 @@ export function HistoryRow({ item, network }: { item: HistoryItem; network: Netw
           {item.verified === true && (
             <span
               className="inline-flex items-center gap-1 rounded-full bg-good/12 px-2 py-0.5 text-[10.5px] font-semibold text-good"
-              title="Merkle proof verified against a header chain checked back to this build's checkpoint"
+              title={
+                "Merkle proof verified against a header chain checked back to this build's checkpoint." +
+                (depth === null ? "" : ` ${depth} block${depth === 1 ? "" : "s"} deep at the last check.`)
+              }
             >
               <CheckIcon size={11} />
               proven

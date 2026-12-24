@@ -129,6 +129,9 @@ export function ChainDetails({ onClose }: { onClose: () => void }) {
       <div className="space-y-3 text-[13px] text-muted">
         {sentence && <p className="break-words">{sentence}</p>}
         <p>Tokens are not proven: the Tokens tab shows what the server reports.</p>
+        <p>
+          A payment only a block or two deep is proven weakly: one forged block is far cheaper than many. For a large payment, wait for more blocks.
+        </p>
       </div>
       <dl className="mt-4 divide-y divide-line rounded-lg border border-line text-[13px]">
         {rows.map(([name, value]) => (

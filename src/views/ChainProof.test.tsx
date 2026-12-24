@@ -46,6 +46,8 @@ const FAILED_SENTENCE =
 const PASSED_SENTENCE =
   "Chain verified to block 512,340 — 3 of 3 confirmed transactions proven. Your balance is what the server reports; it is not proven.";
 const TOKENS_NOTE = "Tokens are not proven: the Tokens tab shows what the server reports.";
+const DEPTH_NOTE =
+  "A payment only a block or two deep is proven weakly: one forged block is far cheaper than many. For a large payment, wait for more blocks.";
 
 const refresh = vi.fn();
 
@@ -229,7 +231,8 @@ describe("The dialog", () => {
     render(<ChainDetails onClose={vi.fn()} />);
     expect(screen.getByRole("heading").textContent).toBe("Chain verified to block 512,340");
     expect(screen.getByText(PASSED_SENTENCE)).toBeTruthy();
-    expect(screen.getByText(TOKENS_NOTE)).toBeTruthy();
+    // Directly under the line about tokens: how much a proof in the newest blocks is worth.
+    expect(screen.getByText(TOKENS_NOTE).nextElementSibling?.textContent).toBe(DEPTH_NOTE);
     expect(rows()).toEqual({
       Network: "Radiant mainnet",
       "Connected to": "node.example:50022",

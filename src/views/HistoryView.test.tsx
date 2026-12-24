@@ -10,8 +10,13 @@ import { HistoryView } from "./HistoryView";
 
 afterEach(cleanup);
 
-/** Shows a history of one confirmed payment. */
-function show(marks: { verified?: boolean; verifyNote?: string }) {
+const PROVEN = "Merkle proof verified against a header chain checked back to this build's checkpoint.";
+
+/** Shows a history of one payment, confirmed at block 512,000. */
+function show(
+  row: { verified?: boolean; verifyNote?: string },
+  state: { tip?: number; chainOk?: boolean } = {},
+) {
   const item = {
     txid: "ab".repeat(32),
     height: 512_000,
@@ -20,13 +25,13 @@ function show(marks: { verified?: boolean; verifyNote?: string }) {
     net: 1n,
     counterparty: null,
     bound: true,
-    ...marks,
+    ...row,
   };
   app.current = {
     scan: { history: [item] },
     settings: { network: "mainnet" },
     line: null,
-    chain: null,
+    chain: state.tip === undefined ? null : { ok: state.chainOk ?? true, tip: state.tip },
     proofs: null,
   };
   render(<HistoryView />);
@@ -36,11 +41,22 @@ describe("The mark on a history row", () => {
   it("marks a proven row", () => {
     show({ verified: true });
     const mark = screen.getByText("proven");
-    expect(mark.title).toBe(
-      "Merkle proof verified against a header chain checked back to this build's checkpoint",
-    );
+    expect(mark.title).toBe(PROVEN);
     expect(mark.classList.contains("text-good")).toBe(true);
     expect(screen.queryByText("not proven")).toBeNull();
+  });
+
+  it.each([
+    [1, 512_000, "1 block deep at the last check."],
+    [5, 512_004, "5 blocks deep at the last check."],
+  ])("says that a proven row was %i deep under the checked tip", (_, tip, depth) => {
+    show({ verified: true }, { tip });
+    expect(screen.getByText("proven").title).toBe(`${PROVEN} ${depth}`);
+  });
+
+  it("says no depth for a chain that did not pass", () => {
+    show({ verified: true }, { tip: 512_004, chainOk: false });
+    expect(screen.getByText("proven").title).toBe(PROVEN);
   });
 
   it("marks a row whose proof failed with the words not proven", () => {
