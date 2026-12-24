@@ -113,15 +113,16 @@ function TokenCard({ token, onTransfer }: { token: TokenHolding; onTransfer: () 
 function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () => void }) {
   const { scan, settings, prepareTransfer, broadcastPayment, forgetEarlierPayment } = useApp();
   const [linkAmountDropped, setLinkAmountDropped] = useState(false);
+  const [busy, setBusy] = useState(false);
   const recipient = useRecipient({
     network: settings.network,
     lookupsEnabled: settings.nameLookups,
+    disabled: busy,
     onLinkAmount: () => setLinkAmountDropped(true),
   });
   const [plan, setPlan] = useState<TokenTransferPlan | null>(null);
-  // The name `plan` pays, if any: the field may be edited while the plan is built.
+  // The name `plan` pays, if any.
   const [planName, setPlanName] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The earlier payment that `error` has just said went out.
   const [toldSent, setToldSent] = useState<string | null>(null);
@@ -206,11 +207,11 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
 
   if (plan) {
     return (
-      <Modal title={`Confirm ${token.kind.toUpperCase()} transfer`} onClose={() => setPlan(null)} busy={busy}>
+      <Modal title={`Confirm ${plan.token.kind.toUpperCase()} transfer`} onClose={() => setPlan(null)} busy={busy}>
         <dl className="space-y-2.5 text-[13.5px]">
           <div className="flex items-start justify-between gap-4">
             <dt className="shrink-0 text-muted">Token</dt>
-            <dd className="text-right font-semibold">{tokenLabel(token)}</dd>
+            <dd className="text-right font-semibold">{tokenLabel(plan.token)}</dd>
           </div>
           <div className="flex items-start justify-between gap-4">
             <dt className="shrink-0 text-muted">To</dt>
@@ -224,7 +225,7 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
           )}
           <div className="flex items-start justify-between gap-4">
             <dt className="shrink-0 text-muted">Token ref</dt>
-            <dd className="break-all text-right font-mono text-[12px]">{token.refDisplay}</dd>
+            <dd className="break-all text-right font-mono text-[12px]">{plan.token.refDisplay}</dd>
           </div>
           <div className="flex items-start justify-between gap-4">
             <dt className="shrink-0 text-muted">Network fee</dt>
@@ -246,7 +247,7 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
 
   return (
     <Modal title={`Transfer ${token.kind.toUpperCase()}`} onClose={onClose} busy={busy}>
-      <RecipientField control={{ ...recipient, setText: editRecipient }} />
+      <RecipientField control={{ ...recipient, setText: editRecipient }} disabled={busy} />
       {linkAmountDropped && (
         <p className="mt-2 text-[12px] text-muted">The amount in that link is in RXD and was not used.</p>
       )}

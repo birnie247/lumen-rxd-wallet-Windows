@@ -222,6 +222,52 @@ describe("the recipient of a token transfer", () => {
     expect(screen.getByText("Name").nextElementSibling!.textContent).toBe("ryan.rxd");
   });
 
+  it("the recipient and the amount cannot be changed while a review is being prepared", async () => {
+    // A transfer has no amount to enter: the token goes whole.
+    let checked!: (answer: unknown) => void;
+    let built!: (p: typeof plan) => void;
+    const prepareTransfer = vi.fn(() => new Promise((r) => (built = r)));
+    setApp({ prepareTransfer });
+    names.resolve = vi.fn(async () => agreed(OTHER_ADDRESS));
+    await lookUp("ryan.rxd");
+    const field = () => recipient() as HTMLInputElement;
+    const type = async (value: string) => {
+      fireEvent.change(field(), { target: { value } });
+      await act(async () => void (await vi.advanceTimersByTimeAsync(400)));
+    };
+    expect(field().disabled).toBe(false);
+
+    // While the name is checked again...
+    names.resolve = vi.fn(() => new Promise((r) => (checked = r)));
+    await pressReview();
+    expect(field().disabled).toBe(true);
+    await type("anna.rxd");
+    expect(field().value).toBe("ryan.rxd");
+
+    // ...and while the transfer is built.
+    await act(async () => checked(agreed(OTHER_ADDRESS)));
+    expect(prepareTransfer).toHaveBeenCalledTimes(1);
+    expect(field().disabled).toBe(true);
+    await type("anna.rxd");
+    expect(field().value).toBe("ryan.rxd");
+
+    await act(async () => built(plan));
+    expect(screen.getByText("Name").nextElementSibling!.textContent).toBe("ryan.rxd");
+    expect(prepareTransfer.mock.calls).toEqual([[ft, OTHER_ADDRESS]]);
+    expect(names.resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the token of the signed transfer on the review", async () => {
+    const signedFor: TokenHolding = { ...ft, kind: "nft", value: 1n, refDisplay: `${"ff".repeat(32)}:7` };
+    setApp({ prepareTransfer: vi.fn(async () => ({ ...plan, token: signedFor })) });
+    names.resolve = vi.fn(async () => agreed(OTHER_ADDRESS));
+    await lookUp("ryan.rxd");
+    await pressReview();
+    expect(screen.getByText("Confirm NFT transfer")).toBeTruthy();
+    expect(screen.getByText("Token").nextElementSibling!.textContent).toBe("Unique item");
+    expect(screen.getByText("Token ref").nextElementSibling!.textContent).toBe(signedFor.refDisplay);
+  });
+
   it("drops a link's amount in a token transfer and says so", () => {
     setApp();
     render(<TokensView />);

@@ -29,13 +29,21 @@ let onLinkAmount: Mock<(photons: bigint) => void>;
 /** What the hook returned on the latest render. */
 let control: RecipientControl;
 
-function Harness({ network, lookupsEnabled }: { network: "mainnet" | "testnet"; lookupsEnabled: boolean }) {
-  control = useRecipient({ network, lookupsEnabled, onLinkAmount, resolve });
-  return <RecipientField control={control} />;
+interface HarnessProps {
+  network?: "mainnet" | "testnet";
+  lookupsEnabled?: boolean;
+  disabled?: boolean;
 }
 
-function show({ network = "mainnet" as "mainnet" | "testnet", lookupsEnabled = true } = {}) {
-  render(<Harness network={network} lookupsEnabled={lookupsEnabled} />);
+function Harness({ network = "mainnet", lookupsEnabled = true, disabled = false }: HarnessProps) {
+  control = useRecipient({ network, lookupsEnabled, disabled, onLinkAmount, resolve });
+  return <RecipientField control={control} disabled={disabled} />;
+}
+
+/** Show the field; what comes back shows the same field again with other props. */
+function show(props: HarnessProps = {}) {
+  const view = render(<Harness {...props} />);
+  return { ...view, update: (next: HarnessProps) => view.rerender(<Harness {...next} />) };
 }
 
 const input = () => screen.getByLabelText("Recipient") as HTMLInputElement;
@@ -232,6 +240,17 @@ describe("which address may be paid", () => {
     expect(screen.getByText("Use this address")).toBeTruthy();
   });
 
+  it("asks afresh for a name that was left and typed again", async () => {
+    show();
+    await lookUp("ryan.rxd");
+    type("anna.rxd");
+    type("ryan.rxd");
+    expect(control.address).toBeNull();
+    resolve.mockResolvedValue(agreed(SECOND_ADDRESS));
+    await wait(400);
+    expect(control.address).toBe(SECOND_ADDRESS);
+  });
+
   it("asks nothing with lookups off", async () => {
     show({ lookupsEnabled: false });
     await lookUp("ryan.rxd");
@@ -254,6 +273,116 @@ describe("which address may be paid", () => {
     expect(control.address).toBe(ADDRESS);
     expect(onLinkAmount).toHaveBeenCalledTimes(1);
     expect(onLinkAmount).toHaveBeenCalledWith(150_000_000n);
+  });
+});
+
+describe("a disabled field", () => {
+  const useButton = () => screen.getByRole("button", { name: "Use this address" }) as HTMLButtonElement;
+
+  it("a disabled field takes no typing and offers no 'Use this address'", async () => {
+    resolve.mockResolvedValue(single());
+    const { update } = show();
+    await lookUp("ryan.rxd");
+    update({ disabled: true });
+    expect(input().disabled).toBe(true);
+    expect(useButton().disabled).toBe(true);
+
+    type("anna.rxd");
+    type(`radiant:${ADDRESS}?amount=1.5`);
+    fireEvent.click(useButton());
+    act(() => control.accept());
+    expect(input().value).toBe("ryan.rxd");
+    expect(onLinkAmount).not.toHaveBeenCalled();
+    expect(control.address).toBeNull();
+
+    update({ disabled: false });
+    expect(input().disabled).toBe(false);
+    fireEvent.click(useButton());
+    expect(control.address).toBe(ADDRESS);
+  });
+
+  it("comes back with the answer it had, accepted as it was, without asking again", async () => {
+    resolve.mockResolvedValue(single());
+    const { update } = show();
+    await lookUp("ryan.rxd");
+    fireEvent.click(useButton());
+    const before = control.state;
+    for (const disabled of [true, false]) {
+      update({ disabled });
+      await wait(1000);
+      expect(control.state).toEqual(before);
+      expect(control.address).toBe(ADDRESS);
+    }
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts no lookup while disabled, and starts it when it is enabled again", async () => {
+    const { update } = show();
+    type("ryan.rxd");
+    await wait(300);
+    update({ disabled: true });
+    await wait(1000);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(screen.getByText("Looking up ryan.rxd…")).toBeTruthy();
+
+    update({ disabled: false });
+    await wait(400);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(control.address).toBe(ADDRESS);
+  });
+
+  it("takes no answer to a lookup that was out when it was disabled, and asks again after", async () => {
+    let answer!: (r: NameResolution) => void;
+    resolve.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    resolve.mockResolvedValue(agreed(SECOND_ADDRESS));
+    const { update } = show();
+    await lookUp("ryan.rxd");
+    update({ disabled: true });
+    expect(resolve.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await act(async () => answer(agreed(ADDRESS)));
+    expect(control.address).toBeNull();
+
+    update({ disabled: false });
+    expect(control.address).toBeNull();
+    await wait(400);
+    expect(control.address).toBe(SECOND_ADDRESS);
+  });
+
+  it("keeps the new answer of a re-check that ran while it was disabled", async () => {
+    const { update } = show();
+    await lookUp("ryan.rxd");
+    const pressed = control;
+    update({ disabled: true });
+    resolve.mockResolvedValue(agreed(SECOND_ADDRESS));
+    let same!: boolean;
+    await act(async () => void (same = await pressed.confirmUnchanged()));
+    expect(same).toBe(false);
+    update({ disabled: false });
+    await wait(1000);
+    expect(control.address).toBe(SECOND_ADDRESS);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+});
+
+describe("a field that goes away", () => {
+  it("drops a lookup that is still out when the field goes away", async () => {
+    const printed = [vi.spyOn(console, "error"), vi.spyOn(console, "warn")];
+    let answer!: (r: NameResolution) => void;
+    resolve.mockImplementation(() => new Promise((r) => (answer = r)));
+    const { unmount } = show();
+    await lookUp("ryan.rxd");
+    const last = control;
+    unmount();
+    expect(resolve.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await act(async () => answer(agreed()));
+    await wait(1000);
+    expect(control).toBe(last); // nothing was set: the field did not render again
+    expect(resolve).toHaveBeenCalledTimes(1);
+    for (const spy of printed) {
+      expect(spy).not.toHaveBeenCalled();
+      spy.mockRestore();
+    }
   });
 });
 
