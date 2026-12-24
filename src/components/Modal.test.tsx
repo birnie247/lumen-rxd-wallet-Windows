@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Modal } from "./ui";
@@ -69,19 +70,64 @@ function openFromPage(children?: ReactNode, options: { busy?: boolean; strict?: 
 const inert = (el: Element) => el.closest("[inert]") !== null;
 
 describe("the focus when a dialog opens", () => {
-  it("moves into the dialog", () => {
+  it("moves to the dialog itself when it has no field: never to a button", () => {
     const { dialog } = openFromPage(<button>Copy</button>);
     expect(document.activeElement).toBe(dialog);
   });
 
+  it("moves to the dialog's first field when it has one", () => {
+    // As the token transfer form, which focuses nothing itself.
+    openFromPage(
+      <>
+        <input aria-label="Recipient" />
+        <button>QR picture</button>
+        <input aria-label="Note" />
+      </>,
+    );
+    expect(document.activeElement).toBe(screen.getByLabelText("Recipient"));
+  });
+
+  it("passes over a field that is switched off or hidden", () => {
+    const { dialog } = openFromPage(
+      <>
+        <input aria-label="Recipient" disabled />
+        <input type="file" hidden />
+        <button>Cancel</button>
+      </>,
+    );
+    expect(document.activeElement).toBe(dialog);
+  });
+
+  /** A dialog that focuses a field of its own, and not its first. */
+  const ownFocus = (
+    <>
+      <input aria-label="Recipient" />
+      <input aria-label="Password" autoFocus />
+    </>
+  );
+
   it("stays on the field the dialog focuses itself", () => {
-    openFromPage(<input aria-label="Password" autoFocus />);
+    openFromPage(ownFocus);
     expect(document.activeElement).toBe(screen.getByLabelText("Password"));
   });
 
   it("stays on that field when React runs each effect twice, as it does in development", () => {
-    openFromPage(<input aria-label="Password" autoFocus />, { strict: true });
+    openFromPage(ownFocus, { strict: true });
     expect(document.activeElement).toBe(screen.getByLabelText("Password"));
+  });
+
+  it("stays where the user has moved it when the dialog is drawn again", () => {
+    // As whenever the app's state changes under an open dialog.
+    const dialog = (
+      <Modal title="Transfer FT" onClose={vi.fn()}>
+        <input aria-label="Recipient" />
+        <button>Cancel</button>
+      </Modal>
+    );
+    const view = render(dialog);
+    screen.getByText("Cancel").focus();
+    view.rerender(<Modal {...dialog.props} />);
+    expect(document.activeElement).toBe(screen.getByText("Cancel"));
   });
 
   it("stays in the dialog when the control that had it goes away", () => {
@@ -98,6 +144,23 @@ describe("the focus when a dialog opens", () => {
       </Modal>,
     );
     expect(document.activeElement).toBe(screen.getByRole("dialog"));
+  });
+
+  it("goes to the first field when the control that had it goes away and there is one", () => {
+    // As when Back takes the place of a review with the form it came from.
+    const view = render(
+      <Modal title="Confirm FT transfer" onClose={vi.fn()}>
+        <button>Back</button>
+      </Modal>,
+    );
+    screen.getByText("Back").focus();
+    view.rerender(
+      <Modal title="Transfer FT" onClose={vi.fn()}>
+        <input aria-label="Recipient" />
+        <button>Cancel</button>
+      </Modal>,
+    );
+    expect(document.activeElement).toBe(screen.getByLabelText("Recipient"));
   });
 });
 
@@ -234,15 +297,18 @@ describe("the focus when a dialog closes", () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it("goes back to a button that was switched off while its dialog was prepared", () => {
-    // "Review & send" is off while the wallet asks the server, and a browser
-    // takes the focus from a button that is off.
+  /**
+   * The Send form: its amount field and "Review & send" are off while the
+   * wallet asks the server, and then the review opens.
+   */
+  function sendForm() {
     let ready!: () => void;
     function Send() {
       const [step, setStep] = useState<"form" | "preparing" | "review">("form");
       ready = () => setStep("review");
       return (
         <main>
+          <input aria-label="Amount" disabled={step !== "form"} />
           <button disabled={step !== "form"} onClick={() => setStep("preparing")}>
             Review and send
           </button>
@@ -255,16 +321,38 @@ describe("the focus when a dialog closes", () => {
       );
     }
     render(<Send />);
-    const review = screen.getByText("Review and send");
+    return {
+      amount: screen.getByLabelText("Amount"),
+      review: screen.getByText("Review and send"),
+      reviewOpens: () => act(() => ready()),
+    };
+  }
+
+  it("goes back to a button that was switched off while its dialog was prepared", () => {
+    const { review, reviewOpens } = sendForm();
     review.focus();
     fireEvent.click(review);
-    review.blur();
+    review.blur(); // a browser takes the focus from a button that is switched off
     expect(document.activeElement).toBe(document.body);
 
-    act(() => ready());
+    reviewOpens();
     expect(document.activeElement).toBe(screen.getByLabelText("Password"));
     fireEvent.keyDown(window, { key: "Escape" });
     expect(document.activeElement).toBe(review);
+  });
+
+  it("is not given to a field that was switched off with that button", () => {
+    // On a Mac a button that is clicked takes no focus. What had it last is
+    // then the amount field, which the click took it from.
+    const { amount, review, reviewOpens } = sendForm();
+    amount.focus();
+    amount.blur();
+    fireEvent.click(review);
+    reviewOpens();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("is not given to a field that merely had it some time before", () => {
@@ -397,10 +485,11 @@ describe("a dialog that opens over another", () => {
     expect(inert(screen.getByText("Show QR code"))).toBe(true);
   });
 
-  it("keeps the focus when the one under it is drawn again", () => {
+  it("keeps the focus where it is when the one under it is drawn again", () => {
     const { drawAgain } = stack();
+    screen.getByText("Back").focus();
     drawAgain();
-    expect(document.activeElement).toBe(screen.getByLabelText("Password"));
+    expect(document.activeElement).toBe(screen.getByText("Back"));
   });
 
   it("is the only one Escape closes", () => {
@@ -408,6 +497,48 @@ describe("a dialog that opens over another", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(closeOver).toHaveBeenCalledTimes(1);
     expect(closeUnder).not.toHaveBeenCalled();
+  });
+
+  it("is the only one Escape closes when it hears the key before the one under it", () => {
+    // Each time the app's state changes both dialogs listen for keys afresh, in the order they are
+    // drawn in: the review, drawn first, then hears a key before the QR code does. A browser lets
+    // React take the review off the page between the two listeners; flushSync does that here.
+    let openReview!: () => void;
+    let drawAgain!: () => void;
+    function Review(_: { drawn: number }) {
+      const [open, setOpen] = useState(false);
+      openReview = () => setOpen(true);
+      return open ? (
+        <Modal title="Confirm transaction" onClose={() => flushSync(() => setOpen(false))}>
+          <input aria-label="Password" autoFocus />
+        </Modal>
+      ) : null;
+    }
+    function QrCode(_: { drawn: number }) {
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <Modal title="Receive RXD" onClose={() => setOpen(false)}>
+          <button>Copy</button>
+        </Modal>
+      ) : null;
+    }
+    function Overview() {
+      const [drawn, setDrawn] = useState(0);
+      drawAgain = () => setDrawn((n) => n + 1);
+      return (
+        <main>
+          <Review drawn={drawn} />
+          <QrCode drawn={drawn} />
+        </main>
+      );
+    }
+    render(<Overview />);
+    act(() => openReview());
+    act(() => drawAgain());
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Confirm transaction" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Receive RXD" })).toBeTruthy();
   });
 
   it("keeps Tab among its own controls", () => {

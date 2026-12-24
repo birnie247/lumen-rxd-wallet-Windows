@@ -189,7 +189,7 @@ const DIALOGS: {
     name: "the token transfer form",
     title: "Transfer FT",
     open: openTransfer,
-    focus: itself,
+    focus: () => screen.getByLabelText("Recipient"),
   },
   {
     name: "the token transfer review",
@@ -230,11 +230,12 @@ describe.each(DIALOGS)("$name", ({ title, open, focus, escapeGoesBackTo }) => {
   });
 
   if (escapeGoesBackTo) {
-    it("goes back to the form on Escape, which then has the focus", async () => {
+    it("goes back to the form on Escape, and the form's field has the focus", async () => {
       await open();
       escape();
       expect(screen.queryByRole("dialog", { name: title })).toBeNull();
-      expect(document.activeElement).toBe(dialogNamed(escapeGoesBackTo));
+      expect(dialogNamed(escapeGoesBackTo)).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByLabelText("Recipient"));
     });
   } else {
     it("closes on Escape, and the button that opened it has the focus again", async () => {

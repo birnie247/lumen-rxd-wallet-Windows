@@ -211,9 +211,12 @@ export function PasswordField({
   );
 }
 
-/** What Tab stops on in a dialog. */
-const TAB_STOPS = "a[href], button, input, select, textarea, [tabindex]";
-const NOT_A_STOP = ':disabled, [hidden], [tabindex="-1"]';
+/** The controls Tab stops on in a dialog, in order. */
+function tabStops(dialog: HTMLElement): HTMLElement[] {
+  return Array.from(dialog.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]")).filter(
+    (el) => !el.matches(':disabled, [hidden], [tabindex="-1"]'),
+  );
+}
 
 /**
  * Tab in a dialog: from the last control it goes round to the first, and
@@ -221,7 +224,7 @@ const NOT_A_STOP = ':disabled, [hidden], [tabindex="-1"]';
  * two controls the browser moves it.
  */
 function wrapTab(e: KeyboardEvent, dialog: HTMLElement) {
-  const stops = Array.from(dialog.querySelectorAll<HTMLElement>(TAB_STOPS)).filter((el) => !el.matches(NOT_A_STOP));
+  const stops = tabStops(dialog);
   const end = e.shiftKey ? stops[0] : stops[stops.length - 1];
   const otherEnd = (e.shiftKey ? stops[stops.length - 1] : stops[0]) ?? dialog;
   const active = document.activeElement;
@@ -258,9 +261,9 @@ function focusedBefore(): Element | null {
   const active = document.activeElement;
   if (active !== document.body) return active;
   // Nothing has the focus. A button that was switched off while its dialog
-  // was prepared ("Review & send") has lost it by now, and gets it back. A
-  // field that merely had it some time before does not.
-  return lastFocused?.matches(":disabled") ? lastFocused : null;
+  // was prepared ("Review & send") has lost it by now, and gets it back.
+  // Nothing else does: not a field that had it some time before.
+  return lastFocused?.matches("button:disabled") ? lastFocused : null;
 }
 
 /** Gives the focus back to the control that had it before a dialog opened. */
@@ -313,18 +316,27 @@ export function Modal({
   }, []);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (!onTop()) return;
-      if (e.key === "Escape" && !busy) onClose();
+      // A press a dialog has used is spent. The dialog above, closing itself,
+      // leaves this one on top before this one hears the same press.
+      if (e.defaultPrevented || !onTop()) return;
+      if (e.key === "Escape" && !busy) {
+        e.preventDefault();
+        onClose();
+      }
       if (e.key === "Tab") wrapTab(e, panel.current!);
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [onClose, busy]);
-  // The focus is in the dialog from the moment it opens: on the field it
-  // focuses itself, else on the dialog. It comes back to the dialog when the
-  // control that had it goes away.
+  // The focus is in the dialog from the moment it opens, and comes back to it
+  // when the control that had it goes away: on the field the dialog focuses
+  // itself, else on its first field, else on the dialog. Never on a button:
+  // Enter held a moment too long on the button that opened the dialog would
+  // press it.
   useLayoutEffect(() => {
-    if (onTop() && !panel.current!.contains(document.activeElement)) panel.current!.focus();
+    const dialog = panel.current!;
+    if (!onTop() || dialog.contains(document.activeElement)) return;
+    (tabStops(dialog).find((el) => el.matches("input, select, textarea")) ?? dialog).focus();
   });
   // Closing gives the focus back to what had it before the dialog opened,
   // unless something else has taken it. Once the page is drawn again: the
