@@ -369,21 +369,28 @@ describe("a kept connection that is not open", () => {
 });
 
 describe("a check that a row started", () => {
-  it("asks no second operator for a check a row started within five minutes of the last answer", async () => {
+  it("asks no second operator for a check a row started within six minutes of the last answer", async () => {
     const { svc } = makeService();
     await checkAnswered(svc, { height: T + 1 });
-    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    // Five and a half minutes old: past the five minutes in which a new block starts no check of its own.
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 30_000);
     const check = svc.checkChain(false);
     await settle();
     expect(peers.map(messages)).toEqual([[TIP_REQUEST]]);
     expect(await check).toEqual(PASSED);
-    expect(syncChain).toHaveBeenCalledTimes(2);
+    // Six minutes old, to the millisecond: still the answer of the time it came, not of its last use.
+    await vi.advanceTimersByTimeAsync(30_000);
+    const atSix = svc.checkChain(false);
+    await settle();
+    expect(peers.map(messages)).toEqual([[TIP_REQUEST]]);
+    expect(await atSix).toEqual(PASSED);
+    expect(syncChain).toHaveBeenCalledTimes(3);
   });
 
-  it("asks again when the kept answer is older than five minutes, or would fail the check", async () => {
+  it("asks again when the kept answer is older than six minutes, or would fail the check", async () => {
     const { svc } = makeService();
     await checkAnswered(svc, { height: T });
-    await vi.advanceTimersByTimeAsync(5 * 60_000 + 1);
+    await vi.advanceTimersByTimeAsync(6 * 60_000 + 1);
     expect((await checkAnswered(svc, { height: T }, false)).ok).toBe(true);
     expect(messages(peers[0])).toEqual([TIP_REQUEST, TIP_REQUEST]);
 

@@ -143,8 +143,13 @@ const FETCH_CONCURRENCY = 8;
 const RESCAN_DEBOUNCE_MS = 2000;
 /** How long another operator's server gets to connect, and then to answer. */
 const SECOND_OPINION_TIMEOUT_MS = 5_000;
-/** How long another operator's tip stands in for asking again, in a check that a row started. */
-const SECOND_OPINION_KEPT_MS = 5 * 60_000;
+/**
+ * How long another operator's tip stands in for asking again, in a check that a
+ * row started. A minute longer than the five minutes in which the app lets a new
+ * block start no check: a payment whose block came in the last seconds of that
+ * quiet time would otherwise find the answer just too old, and ask.
+ */
+const SECOND_OPINION_KEPT_MS = 6 * 60_000;
 /** BIP44 gap limit — stop discovering after this many consecutive unused addresses. */
 const GAP_LIMIT = 20;
 /** Hard cap so a pathological chain can never scan forever. */
@@ -736,7 +741,7 @@ export class WalletService {
    * The header chain from the pinned block to the tip, tied to another
    * operator's tip. Never rejects. `fresh`: ask that operator now, beside the
    * walk. Without it, the operator is asked only when it must be: not when the
-   * walk itself failed, and not when its last answer is at most five minutes old
+   * walk itself failed, and not when its last answer is at most six minutes old
    * and the chain passes with it. A check that one of the wallet's own payments
    * started would otherwise show the operator, by when it asks, which block
    * that payment is in.
