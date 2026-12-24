@@ -57,19 +57,23 @@ it("has the two commands, and a list for a release that starts with the checkpoi
 
 it("tells users what is proven, what is compared and what is still the server's word", () => {
   for (const text of [
+    "\n- Checks for itself that its server's chain is the real one: block headers with proof of work from a block pinned in the build, a proof for each of your newest payments, and a second operator's word on the chain tip.\n",
     "\n- Every transaction body read from a server must hash to its txid before its amounts, sender or tokens are used.\n",
-    "\n- **Proven:** the chain of block headers from a block pinned in the build to the tip, with each header's proof of work, and the place in its block of each of the newest 8 confirmed payments.\n",
+    "\n- **Proven:** the chain of block headers from a block pinned in the build to the tip, with each header's proof of work, and the place in its block of each of the newest 8 confirmed payments that the wallet could read in full.\n",
     "\n- **Compared:** the chain's tip, with a second operator.\n",
     "\n- **Still the server's word:** the balance. A server can leave a payment out. Tokens are not proven.\n",
-    "\n**A second operator is asked for the chain tip.** While the wallet is unlocked it keeps a second connection, to another operator, and asks it for the chain tip at each check: radiant4people.com first, and radiantcore.org when that does not answer. That operator sees the computer's IP address and that a Radiant wallet asked for the chain tip. It is sent nothing about the wallet.\n",
+    "\n**A second operator is asked for the chain tip.** On mainnet, while the wallet is unlocked, it keeps a second connection to another operator and asks it for the chain tip: after unlocking, when you press Refresh, and at new blocks, at most about every five minutes. With the default server that operator is radiant4people.com, and radiantcore.org when that does not answer; with a server of one of those two it is the other one; rxdexplorer.com is never asked when you chose another server. This cannot be switched off, and a wallet on your own node does it too. That operator is sent nothing about the wallet. It sees the computer's IP address, when the wallet is open and when you press Refresh.\n",
     "\nKnown limits of the chain proof:\n",
-    "\n- The difficulty rule is not checked. A forged chain would still need at least half the real work over the forged stretch, which nobody can do at Radiant's difficulty. The other side of that bound: if real hash rate collapsed, honest headers would fall outside it and the wallet would show \"Not verified\" until a new checkpoint ships.\n",
+    "\n- The difficulty rule is not checked. Each block of a forged stretch needs at least half the pinned block's work, so a long forged chain is out of reach; but one or two forged blocks at the tip are within reach of a large miner who also controls the wallet's server. A payment only a block or two deep is therefore proven weakly: for a large payment, wait for more blocks. The other side of that bound: if real hash rate collapsed, honest headers would fall outside it and the wallet would show \"Not verified\" until a new checkpoint ships.\n",
     "\n- Payments in blocks older than the pinned block cannot be proven and are not marked.\n",
     "\n- Only the newest 8 confirmed payments are proven on each check.\n",
     "\n- With no second operator reachable, nothing is shown as verified.\n",
     "\n- Tokens are not proven.\n",
+    "\n- A payment whose earlier transactions the server does not hand over cannot be checked; it is marked \"not checked\".\n",
   ]) {
     expect(readme).toContain(text);
   }
   expect(readme).not.toContain("There is no SPV");
+  // What an earlier version said, and one forged block shows to be untrue.
+  expect(readme).not.toContain("nobody can do");
 });
