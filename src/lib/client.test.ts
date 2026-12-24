@@ -63,6 +63,32 @@ describe("LockableElectrumClient", () => {
     client.lock();
   });
 
+  it("reports a reconnect when a connection that failed at first comes up", async () => {
+    const client = new LockableElectrumClient({
+      endpoint: "wss://x.example",
+      reconnect: false,
+      webSocketCtor: FakeSocket as never,
+    });
+    const onReconnect = vi.fn();
+    client.onReconnect = onReconnect;
+    const offline = expect(client.connect()).rejects.toThrow("WebSocket error");
+    await settle();
+    sockets[0].readyState = 3;
+    sockets[0].emit("error");
+    sockets[0].emit("close");
+    await offline;
+    expect(onReconnect).not.toHaveBeenCalled();
+
+    // Whatever was asked for while it was down was never sent: the caller must ask again.
+    const online = Promise.all([client.connect(), client.connect()]);
+    await settle();
+    sockets[1].open();
+    await online;
+    expect(sockets).toHaveLength(2);
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    client.lock();
+  });
+
   it("refuses to connect or ask anything when it has no server", async () => {
     const opened: string[] = [];
     class NeverOpened {

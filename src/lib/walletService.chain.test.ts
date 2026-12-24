@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HDWallet } from "@radiant-core/sdk";
+import { HDWallet, p2pkhScript, scriptHash } from "@radiant-core/sdk";
 import chain from "../test/chain.json";
 import { TEST_MNEMONIC } from "../test/fixtures";
 import { GENESIS } from "./network";
 import { CHECKPOINT, parseHeader, syncChain, type ChainResult } from "./spv";
-import { WalletService, type HistoryItem } from "./walletService";
+import { WalletService, tokenScriptHashesFor, type HistoryItem } from "./walletService";
 
 vi.mock("./spv", async (original) => ({
   ...(await original<typeof import("./spv")>()),
@@ -420,5 +420,51 @@ describe("word of new blocks", () => {
     svc.dispose();
     notify();
     expect(onBlock).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks for new blocks, and subscribes its addresses, when a connection that failed at first comes up", async () => {
+    const { svc, request } = makeService();
+    vi.mocked(svc.client.connect).mockRestore();
+    request.mockRestore(); // the wallet's own connection is the real client, on stand-in sockets
+    const onChange = vi.fn();
+    const onBlock = vi.fn();
+
+    // Offline: the unlock's connection fails, and so does everything it then asks for.
+    const connecting = expect(svc.connect()).rejects.toThrow("WebSocket error");
+    await settle();
+    peers[0].fail();
+    await connecting;
+    const asking = Promise.all([svc.subscribe(onChange), svc.watchBlocks(onBlock)]);
+    await settle();
+    peers[1].fail();
+    await asking;
+    expect(peers.flatMap(messages)).toEqual([]);
+
+    // Online: the SDK tries again after a back-off, and this time the socket opens.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(peers).toHaveLength(3);
+    peers[2].open();
+    await settle();
+    const sent = (method: string) => messages(peers[2]).filter((m) => m.method === method);
+    expect(sent("blockchain.headers.subscribe")).toEqual([TIP_REQUEST]);
+    expect(sent("blockchain.scripthash.subscribe").map((m) => m.params[0]).sort()).toEqual(
+      svc.addresses
+        .flatMap(({ address }) => [
+          scriptHash(p2pkhScript(address)),
+          ...tokenScriptHashesFor(address).map((t) => t.hash),
+        ])
+        .sort(),
+    );
+    expect(peers[2].sent).toHaveLength(7);
+
+    // What the server said while the wallet was away is read, and word of blocks arrives.
+    expect(onChange).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    (svc.client as any).onMessage(
+      JSON.stringify({ jsonrpc: "2.0", method: "blockchain.headers.subscribe", params: [{ height: T }] }),
+    );
+    expect(onBlock).toHaveBeenCalledTimes(1);
+    svc.dispose();
   });
 });

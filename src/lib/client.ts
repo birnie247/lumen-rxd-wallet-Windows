@@ -10,7 +10,8 @@
  *   The SDK keeps one handler per method name, so each subscribe() replaced
  *   the last one and only the last-subscribed address triggered a refresh.
  * - A reconnect is reported. A new socket starts with no subscriptions, so the
- *   caller must subscribe again.
+ *   caller must subscribe again. The first socket counts as one when an attempt
+ *   failed before it: what the caller asked for in the meantime was never sent.
  * - With no server for its network it refuses to connect, instead of using the
  *   SDK's default, which is on mainnet.
  */
@@ -32,7 +33,9 @@ export class LockableElectrumClient extends ElectrumClient {
   private locked = false;
   /** The socket last seen open, to tell a reconnect from the first connect. */
   private lastSocket: unknown = undefined;
-  /** Called once each time the client opens a socket after its first. */
+  /** An attempt to connect has failed. */
+  private failed = false;
+  /** Called once each time the client opens a socket after its first, or after an attempt that failed. */
   onReconnect: (() => void) | null = null;
   /** Set when there is no server to use: why, thrown instead of connecting. */
   noServer: string | null = null;
@@ -57,7 +60,12 @@ export class LockableElectrumClient extends ElectrumClient {
   override async connect(): Promise<void> {
     if (this.locked) throw new WalletLockedError();
     if (this.noServer) throw new Error(this.noServer);
-    await super.connect();
+    try {
+      await super.connect();
+    } catch (e) {
+      this.failed = true;
+      throw e;
+    }
     if (this.locked) {
       this.close();
       throw new WalletLockedError();
@@ -65,7 +73,7 @@ export class LockableElectrumClient extends ElectrumClient {
     // Several callers can be waiting on the same new socket: report it once.
     const ws = (this as unknown as { ws?: unknown }).ws;
     if (ws && ws !== this.lastSocket) {
-      const reconnect = this.lastSocket !== undefined;
+      const reconnect = this.lastSocket !== undefined || this.failed;
       this.lastSocket = ws;
       if (reconnect) this.onReconnect?.();
     }
