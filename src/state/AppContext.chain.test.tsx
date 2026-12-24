@@ -26,7 +26,7 @@ const svc = vi.hoisted(() => ({
   calls: [] as string[],
   scans: [] as Pending<unknown>[],
   checks: [] as Pending<unknown>[],
-  proofs: [] as (Pending<unknown> & { rows: unknown[] })[],
+  proofs: [] as (Pending<unknown> & { rows: unknown[]; tip: number })[],
   onChange: null as (() => void) | null,
   onBlock: null as (() => void) | null,
   /** Calls of one check not yet settled, and the most there ever were at once. */
@@ -76,7 +76,8 @@ vi.mock("../lib/walletService", () => {
       }
       scan = () => pending("scan", svc.scans, {});
       checkChain = () => counted("checkChain", svc.checks, {});
-      proveRows = (rows: unknown[]) => counted("proveRows", svc.proofs, { rows });
+      proveRows = (rows: unknown[], chain: { tip: number }) =>
+        counted("proveRows", svc.proofs, { rows, tip: chain.tip });
       async watchBlocks(onBlock: () => void) {
         svc.calls.push("watchBlocks");
         svc.onBlock = onBlock;
@@ -141,13 +142,18 @@ function failed(reason: string): ChainResult {
   return { ok: false, tip: 0, tipHash: "", checked: 0, reason, merkleRoots: new Map() };
 }
 
-/** What the service answers for these rows; the payments in `bad` have no proof. */
-function results(rows: HistoryItem[], bad: number[] = []): Map<string, TxProof> {
+/**
+ * What the service answers for these rows against a chain that ends at `tip`: no
+ * result for a row above it. The payments in `bad` have no proof.
+ */
+function results(rows: HistoryItem[], tip: number, bad: number[] = []): Map<string, TxProof> {
   return new Map(
-    proofCandidates(rows).map(({ txid, height }) => {
-      const verified = !bad.some((n) => id(n) === txid);
-      return [txid, { verified, reason: verified ? "" : NO_PROOF, height }];
-    }),
+    proofCandidates(rows)
+      .filter(({ height }) => height <= tip)
+      .map(({ txid, height }) => {
+        const verified = !bad.some((n) => id(n) === txid);
+        return [txid, { verified, reason: verified ? "" : NO_PROOF, height }];
+      }),
   );
 }
 
@@ -163,7 +169,7 @@ const settleChain = (chain: ChainResult) => act(async () => svc.checks.at(-1)!.r
 const settleProofs = (bad: number[] = []) =>
   act(async () => {
     const asked = svc.proofs.at(-1)!;
-    asked.resolve(results(asked.rows as HistoryItem[], bad));
+    asked.resolve(results(asked.rows as HistoryItem[], asked.tip, bad));
   });
 
 /** The newest check passes to its end; the payments in `bad` have no proof. */
@@ -441,6 +447,98 @@ describe("the proofs on the rows", () => {
   });
 });
 
+describe("a row above the checked tip", () => {
+  it("leaves a row above the checked tip unmarked, and checks once more for it", async () => {
+    const api = await unlocked(row(2, BASE + 6), row(1, BASE + 1));
+    await pass(BASE + 5);
+    // Its block was not checked: no proof of it failed, and the line stays as it is.
+    expect(marks(api)).toEqual({ 2: undefined, 1: true });
+    expect(api.current.proofs).toEqual({ checked: 1, proven: 1 });
+    expect(api.current.line).toEqual({ kind: "verified", tip: BASE + 5 });
+    expect(count("checkChain")).toBe(1);
+    await wait(MINUTE);
+    expect(count("checkChain")).toBe(2);
+    await pass(BASE + 6);
+    expect(marks(api)).toEqual({ 2: true, 1: true });
+    expect(api.current.line).toEqual({ kind: "verified", tip: BASE + 6 });
+    expect(count("checkChain")).toBe(2);
+    expect(held()).toBe(false);
+  });
+
+  it("does not check for ever when a row stays above the tip", async () => {
+    const api = await unlocked(row(1, BASE + 6));
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    expect(count("checkChain")).toBe(2);
+    await pass(BASE + 5);
+    expect(marks(api)).toEqual({ 1: undefined });
+    expect(api.current.line?.kind).toBe("verified");
+    expect(held()).toBe(false);
+    // Nor for a scan that shows it there again.
+    await wait(MINUTE);
+    await liveUpdate(row(1, BASE + 6));
+    expect(count("checkChain")).toBe(2);
+    expect(held()).toBe(false);
+    // Refresh checks, as always, and that check is all the row gets.
+    await pressRefresh(api);
+    await settleScan(load(row(1, BASE + 6)));
+    await pass(BASE + 5);
+    expect(count("checkChain")).toBe(3);
+    expect(held()).toBe(false);
+  });
+
+  it("checks at the next block for a row without a result, also within five minutes, and then waits for the block after it", async () => {
+    const api = await unlocked(row(1, BASE + 6));
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    await newBlock();
+    expect(count("checkChain")).toBe(3);
+    await pass(BASE + 5);
+    expect(held()).toBe(false);
+    await wait(MINUTE);
+    await newBlock();
+    expect(count("checkChain")).toBe(4);
+    await pass(BASE + 6);
+    expect(marks(api)).toEqual({ 1: true });
+    // Every row has its result again: a block within five minutes starts nothing.
+    await wait(MINUTE);
+    await newBlock();
+    expect(count("checkChain")).toBe(4);
+    expect(held()).toBe(false);
+  });
+
+  it("checks once more for a later row above the tip when the one before it got its proof", async () => {
+    const api = await unlocked(row(1, BASE + 6));
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    await pass(BASE + 6);
+    expect(marks(api)).toEqual({ 1: true });
+    // No block was announced in between.
+    await wait(MINUTE);
+    await liveUpdate(row(2, BASE + 7), row(1, BASE + 6));
+    expect(count("checkChain")).toBe(3);
+    await pass(BASE + 7);
+    expect(marks(api)).toEqual({ 2: true, 1: true });
+    expect(held()).toBe(false);
+  });
+
+  it("lets a row above the tip ask again once a block was announced, also one that started no check", async () => {
+    await unlocked(row(1, BASE + 6));
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    await pass(BASE + 5);
+    // The row that was left above the tip is gone, so the block finds every row with its result.
+    await liveUpdate();
+    await wait(MINUTE);
+    await newBlock();
+    expect(count("checkChain")).toBe(2);
+    await liveUpdate(row(2, BASE + 6));
+    expect(count("checkChain")).toBe(3);
+  });
+});
+
 describe("Refresh", () => {
   it("checks again when the user presses Refresh, also within five minutes", async () => {
     const api = await unlocked(row(1, BASE + 1));
@@ -706,7 +804,7 @@ describe("a check that is still running", () => {
     const settleOld = async () => {
       if (stage === "chain") await act(async () => svc.checks[0].resolve(passed(BASE + 5)));
       // After a lock the service answers that the server gave no proof.
-      else await act(async () => svc.proofs[0].resolve(results([row(1, BASE + 1)], [1])));
+      else await act(async () => svc.proofs[0].resolve(results([row(1, BASE + 1)], BASE + 5, [1])));
     };
     act(() => api.current.lock());
     await startUnlock(api);

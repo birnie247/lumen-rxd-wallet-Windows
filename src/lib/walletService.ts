@@ -800,17 +800,23 @@ export class WalletService {
     }
   }
 
-  /** A Merkle proof for each row of `proofCandidates(history)`, by txid, against a chain that passed. Never rejects. */
+  /**
+   * A Merkle proof for each row of `proofCandidates(history)` at or below the
+   * chain's tip, by txid, against a chain that passed. A row above the tip has
+   * no result: its block was not checked, which is not a failed proof. Never rejects.
+   */
   async proveRows(history: HistoryItem[], chain: ChainResult): Promise<Map<string, TxProof>> {
     if (!chain.ok) return new Map();
     return new Map(
       await Promise.all(
-        proofCandidates(history).map(
-          async (row): Promise<[string, TxProof]> => [
-            row.txid,
-            await verifyTransaction(this.client, row.txid, row.height, chain.merkleRoots),
-          ],
-        ),
+        proofCandidates(history)
+          .filter((row) => row.height <= chain.tip)
+          .map(
+            async (row): Promise<[string, TxProof]> => [
+              row.txid,
+              await verifyTransaction(this.client, row.txid, row.height, chain.merkleRoots),
+            ],
+          ),
       ),
     );
   }

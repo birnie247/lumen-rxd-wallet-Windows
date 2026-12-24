@@ -202,6 +202,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const checkStartedAtRef = useRef(-Infinity);
   /** The check that is waiting for its minute to be up, if one is. */
   const heldCheckRef = useRef<HeldCheck | null>(null);
+  /**
+   * Whether the last check began with a row above the checked tip and ended
+   * with one above its own: rows above the tip then wait for the next block.
+   */
+  const leftAboveRef = useRef(false);
 
   const clearError = useCallback(() => setError(null), []);
   const arrivalShown = useCallback(() => setArrivalPending(false), []);
@@ -271,14 +276,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [announce],
   );
 
-  /** Whether a row on screen that a check would prove has no result at its height. */
-  const proofMissing = useCallback(
+  /** The rows on screen that a check would prove and that have no result at their height. */
+  const rowsWithoutResult = useCallback(
     () =>
-      proofCandidates(rowsRef.current).some(
+      proofCandidates(rowsRef.current).filter(
         (row) => snapshotRef.current?.proofs.get(row.txid)?.height !== row.height,
       ),
     [],
   );
+
+  /** Whether one of them is above the tip of the last chain that passed: no proof was asked for it. */
+  const rowAboveTip = useCallback(() => {
+    const tip = snapshotRef.current?.tip;
+    return tip !== undefined && rowsWithoutResult().some((row) => row.height > tip);
+  }, [rowsWithoutResult]);
+
+  /**
+   * Whether a row asks for a check: the last chain passed and a row has no
+   * result. A row above the checked tip has not failed, it has not been checked:
+   * it asks for one further check, and if that one leaves it there too, it waits
+   * for the next block. Else a server that lists a row at a height its headers
+   * never reach would be checked for ever.
+   */
+  const rowAsks = useCallback(() => {
+    const snapshot = snapshotRef.current;
+    return (
+      !!snapshot &&
+      rowsWithoutResult().some((row) => row.height <= snapshot.tip || !leftAboveRef.current)
+    );
+  }, [rowsWithoutResult]);
 
   /**
    * Check the chain and prove the newest rows, beside everything else: nothing
@@ -308,8 +334,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           by,
           timer: setTimeout(() => {
             heldCheckRef.current = null;
-            // A block's is wanted whatever the rows say; a row's only while one still has no result.
-            if (held.by === "block" || (snapshotRef.current && proofMissing())) void startCheck(held.by);
+            // A block's is wanted whatever the rows say; a row's only while one still asks.
+            if (held.by === "block" || rowAsks()) void startCheck(held.by);
           }, CHECK_SPACING_MS - since),
         };
         heldCheckRef.current = held;
@@ -326,6 +352,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     for (;;) {
       const seq = checkSeqRef.current;
       checkStartedAtRef.current = Date.now();
+      // For a row above the last checked tip, this is the one further check.
+      const further = rowAboveTip();
       const result = await svc.checkChain();
       // The session is over: what is in the refs belongs to the next one.
       if (session !== sessionRef.current) return;
@@ -343,25 +371,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
       snapshotRef.current = snapshot;
       rowsRef.current = rows;
       verifiedAtRef.current = snapshot && proven === checked ? Date.now() : null;
+      leftAboveRef.current = further && rowAboveTip();
       setChain(result);
       setProofs(snapshot && { checked, proven });
       setScan((shown) => shown && { ...shown, history: rows });
       break;
     }
     checkRunningRef.current = false;
-    // A row that came or moved while the proofs were fetched has none yet.
-    if (snapshotRef.current && proofMissing()) void startCheck("row");
-  }, [proofMissing]);
+    // A row that came or moved while the proofs were fetched has none yet, nor has one above the tip.
+    if (rowAsks()) void startCheck("row");
+  }, [rowAboveTip, rowAsks]);
 
-  /** The server announced a block: check again, unless a check ended verified a short while ago. */
+  /**
+   * The server announced a block: check again, unless a check ended verified a
+   * short while ago and every row it could prove has its result.
+   */
   const onNewBlock = useCallback(() => {
+    // A row that was left above the checked tip may be in this block.
+    leftAboveRef.current = false;
     if (checkSeqRef.current === 0 || checkRunningRef.current) return;
-    if (verifiedAtRef.current !== null) {
+    if (verifiedAtRef.current !== null && rowsWithoutResult().length === 0) {
       const since = Date.now() - verifiedAtRef.current;
       if (since >= 0 && since <= CHECK_EVERY_MS) return; // negative: the clock was set back
     }
     void startCheck("block");
-  }, [startCheck]);
+  }, [rowsWithoutResult, startCheck]);
 
   /** Scan, and show the result. `wantsCheck`: check the chain after it, whatever it brings (Refresh). */
   const doRescan = useCallback(async (wantsCheck = false) => {
@@ -386,7 +420,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         noteArrivals(result, startedAt);
         // The session's first check, or a row that the last one did not prove.
         if (checkSeqRef.current === 0) asker ??= "first";
-        else if (!checkRunningRef.current && snapshotRef.current && proofMissing()) asker ??= "row";
+        else if (!checkRunningRef.current && rowAsks()) asker ??= "row";
       }
     } catch (e) {
       // The previous scan stays on screen: a failed refresh is not an empty wallet.
@@ -398,7 +432,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (current()) setScanning(false);
     }
     if (asker && session === sessionRef.current) void startCheck(asker);
-  }, [noteArrivals, proofMissing, startCheck]);
+  }, [noteArrivals, rowAsks, startCheck]);
 
   const teardown = useCallback(() => {
     sessionRef.current += 1;
@@ -418,6 +452,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     checkStartedAtRef.current = -Infinity;
     clearTimeout(heldCheckRef.current?.timer);
     heldCheckRef.current = null;
+    leftAboveRef.current = false;
     setChain(null);
     setProofs(null);
     setScanFailed(false);

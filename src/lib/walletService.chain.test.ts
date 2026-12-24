@@ -387,6 +387,16 @@ describe("proving rows", () => {
     expect(await svc.proveRows([row(TXID, T)], { ...PASSED, ok: false })).toEqual(new Map());
     expect(request).not.toHaveBeenCalled();
   });
+
+  it("asks for no proof of a row above the checked tip", async () => {
+    const { svc, request } = makeService();
+    const eight = Array.from({ length: 8 }, (_, i) => row(`${i}`.repeat(64), T));
+    const proofs = await svc.proveRows([row(TXID, T + 1), ...eight], PASSED);
+    // Not checked is not failed: it has no result. It is still one of the newest 8,
+    // so the ninth row does not take its place.
+    expect([...proofs.keys()]).toEqual(eight.slice(0, 7).map((r) => r.txid));
+    expect(request).toHaveBeenCalledTimes(7);
+  });
 });
 
 describe("word of new blocks", () => {
