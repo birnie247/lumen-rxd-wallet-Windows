@@ -1,7 +1,8 @@
 /** Overview: balance, receive card (QR / new address), send panel, recent activity. */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useApp } from "../state/AppContext";
 import { fmtRxd, fmtSignedRxd, truncateMiddle } from "../lib/format";
+import { hasEnded } from "../lib/ownNames";
 import {
   Button,
   CopyButton,
@@ -12,10 +13,12 @@ import { SendPanel } from "./SendPanel";
 import { QrModal } from "./QrModal";
 import { HistoryRow } from "./HistoryView";
 
-export function OverviewView() {
-  const { scan, settings, currentAddress, newAddress } = useApp();
+export function OverviewView({ onOpenAddresses }: { onOpenAddresses: () => void }) {
+  const { scan, settings, currentAddress, newAddress, ownNames, checkOwnNames } = useApp();
   const [showQr, setShowQr] = useState(false);
   const [newAddrBusy, setNewAddrBusy] = useState(false);
+  // Once, when the page opens: a check can send the wallet's addresses to a server.
+  useEffect(() => checkOwnNames(), [checkOwnNames]);
 
   if (!scan || !currentAddress) {
     return <EmptyState title="Syncing…" body="Waiting for the first scan to complete." />;
@@ -25,6 +28,7 @@ export function OverviewView() {
   const currentBusy = (scan.perAddress[current.address]?.txCount ?? 0) > 0;
   const fundingUtxos = scan.utxos.filter((u) => !u.refs?.length);
   const recent = scan.history.slice(0, 5);
+  const payingNames = ownNames.filter((n) => n.paysYou && !hasEnded(n)).length;
 
   return (
     <div className="space-y-5">
@@ -46,6 +50,12 @@ export function OverviewView() {
               </span>{" "}
               pending confirmation
             </div>
+          )}
+          {/* A count, never a name: anyone can send a name of their choosing to this wallet. */}
+          {payingNames > 0 && (
+            <button className="mt-2 block text-[12.5px] text-accent hover:brightness-110" onClick={onOpenAddresses}>
+              {payingNames === 1 ? "1 name pays this wallet" : `${payingNames} names pay this wallet`}
+            </button>
           )}
           <div className="mt-4 flex gap-5 text-[12px] text-faint">
             <span>

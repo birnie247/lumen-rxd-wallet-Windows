@@ -16,6 +16,8 @@ export interface Settings {
   autoLockMinutes: number;
   /** Whether a .rxd name may be looked up. On unless the user switched it off. */
   nameLookups: boolean;
+  /** "Show my names": true or false once the user chose, null until then. */
+  showMyNames: boolean | null;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -24,6 +26,7 @@ export const DEFAULT_SETTINGS: Settings = {
   receiveIndex: 0,
   autoLockMinutes: 15,
   nameLookups: true,
+  showMyNames: null,
 };
 
 /** The choices Settings offers. */
@@ -109,6 +112,10 @@ export function sanitizeSettings(raw: unknown): { settings: Settings; problems: 
   if (v.nameLookups !== undefined) {
     if (typeof v.nameLookups === "boolean") settings.nameLookups = v.nameLookups;
     else bad.push("name lookups");
+  }
+  if (v.showMyNames !== undefined) {
+    if (typeof v.showMyNames === "boolean" || v.showMyNames === null) settings.showMyNames = v.showMyNames;
+    else bad.push("show my names");
   }
   return {
     settings,

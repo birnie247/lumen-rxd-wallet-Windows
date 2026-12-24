@@ -38,6 +38,7 @@ uploads your seed, and the webview is locked down with a strict CSP.
 - QR code + copy for any receive address
 - Send RXD to an address, a `.rxd` name or a `radiant:` link. A name is looked up at two servers, which must agree.
 - Read a payment QR code from a picture: choose an image file, or paste a screenshot into the recipient field.
+- Shows the `.rxd` names your wallet holds, as a way to be paid.
 - Every RXD or token payment is reviewed, then confirmed with the wallet password
 - Ref-safe UTXO selection — token-bearing UTXOs are never spent as funding,
   so Glyph assets cannot be burned by accident
@@ -224,7 +225,8 @@ Keys inside it:
 - `vault` — `{ v, salt, iterations, iv, ciphertext }`: the BIP-39 mnemonic and
   coin type, encrypted with a key derived from your password
   (PBKDF2-SHA256, 600,000 iterations, AES-256-GCM with a random IV)
-- `settings` — network, custom endpoint, current receive index, auto-lock
+- `settings` — network, custom endpoint, current receive index, auto-lock,
+  name lookups, "Show my names"
 
 Properties:
 
@@ -253,6 +255,10 @@ Properties:
 A `.rxd` name you type, paste or read from a QR code is looked up at both `rxdexplorer.com` and `radiantcore.org`. Each sees the name and your computer's IP address. Nothing else about your wallet is sent with the lookup. Turning off name lookups in Settings stops this.
 
 **QR codes from pictures.** A QR code is read from a picture on this computer. PNG, JPEG, WebP, GIF and BMP pictures are read, up to 40 MB and 50 million pixels. The picture is not uploaded and not stored. A screenshot or a saved picture of a code reads reliably; a photograph of a screen or of paper may not. What the code says is checked exactly like text you type, and you see the full address before you pay.
+
+**The names your wallet holds.** With "Show my names" on, the wallet asks `rxdexplorer.com`, after unlocking and again from time to time while you use it, which names your used addresses and your current receive address hold, so that server sees those addresses together. Each name found is then checked with `rxdexplorer.com` and `radiantcore.org`, so both see which names your wallet holds. It is on from the start only when the wallet already uses the `rxdexplorer.com` server; on any other server it is off until you turn it on. Nothing about names is saved on this computer.
+
+Known limits: at most 100 addresses are asked about and at most 20 names are confirmed each time. An address that has never received anything except a name, and is not the current receive address, may not be asked. Anyone can send a name to your wallet, and it is then listed: hand out only a name you registered yourself. A recovery phrase can be opened under two address sets (coin type 512 or 0); only the set the wallet uses is checked.
 
 ### Password policy (NIST SP 800-63B §5.1.1)
 

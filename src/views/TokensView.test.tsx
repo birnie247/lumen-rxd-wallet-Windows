@@ -49,7 +49,7 @@ const ft: TokenHolding = {
 function setApp(overrides: Record<string, unknown> = {}) {
   app.current = {
     settings: { network: "mainnet", nameLookups: true },
-    scan: { tokens: [ft], utxos: [{ value: 100_000_000n }] },
+    scan: { tokens: [ft], utxos: [{ value: 100_000_000n }], walletAddresses: [] },
     prepareTransfer: vi.fn(),
     broadcastPayment: vi.fn(),
     ...overrides,
@@ -94,7 +94,7 @@ describe("TokensView", () => {
     await waitFor(() => expect(broadcastPayment).toHaveBeenCalledWith(plan, "pw"));
 
     // The token is gone from the next scan; the confirmation must stay up.
-    setApp({ scan: { tokens: [], utxos: [] }, prepareTransfer, broadcastPayment });
+    setApp({ scan: { tokens: [], utxos: [], walletAddresses: [] }, prepareTransfer, broadcastPayment });
     view.rerender(<TokensView />);
     expect(await screen.findByText(plan.txid)).toBeTruthy();
   });
