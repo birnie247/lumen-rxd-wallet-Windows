@@ -210,8 +210,8 @@ describe("pixelSize", () => {
     expect(pixelSize(bytes, "jpeg")).toEqual(screen);
   });
 
-  it("reads a JPEG's size past filler bytes and markers without a length", () => {
-    const bytes = jpeg([0xff, 0x01], [0xff, 0xff], frame(0xc0, 3840, 2160));
+  it("reads a JPEG's size past filler bytes", () => {
+    const bytes = jpeg([0xff, 0xff], frame(0xc0, 3840, 2160));
     expect(pixelSize(bytes, "jpeg")).toEqual(screen);
   });
 
@@ -229,6 +229,30 @@ describe("pixelSize", () => {
     expect(pixelSize(jpeg([0xff, 0xe0, 0, 1], after), "jpeg")).toBeNull();
     expect(pixelSize(jpeg([0xff, 0xe0, 0, 0], after), "jpeg")).toBeNull();
     expect(pixelSize(jpeg([0xff, 0xe0, 0xff, 0xff], after), "jpeg")).toBeNull();
+  });
+
+  it("reads a JPEG's size past every segment that may come before the frame header", () => {
+    for (const marker of [0xc4, 0xcc, 0xdb, 0xdd, 0xe0, 0xef, 0xfe]) {
+      const bytes = jpeg(segment(marker, [0, 0]), frame(0xc0, 3840, 2160));
+      expect(pixelSize(bytes, "jpeg")).toEqual(screen);
+    }
+  });
+
+  it("finds no size in a JPEG that hides its frame header behind a stuffed byte", () => {
+    // A decoder passes over FF 00 and finds the large frame. Skipping FF 00 by the "length"
+    // after it lands on the small one, inside what the decoder takes for a comment.
+    const large = frame(0xc0, 20_000, 20_000);
+    const comment = segment(0xfe, frame(0xc0, 100, 100));
+    const bytes = jpeg([0xff, 0x00, ...big(2 + large.length + 4, 2)], large, comment);
+    expect(pixelSize(bytes, "jpeg")).toBeNull();
+  });
+
+  it("finds no size in a JPEG with a marker that has no place before the frame header", () => {
+    for (const marker of [0x01, 0x02, 0xbf, 0xc8, 0xd0, 0xd7, 0xd8, 0xd9, 0xdc, 0xde, 0xdf, 0xf0, 0xfd]) {
+      const after = frame(0xc0, 3840, 2160);
+      expect(pixelSize(jpeg([0xff, marker], after), "jpeg")).toBeNull();
+      expect(pixelSize(jpeg(segment(marker, [0, 0]), after), "jpeg")).toBeNull();
+    }
   });
 
   it("finds no size in a JPEG with something else where a segment should start", () => {

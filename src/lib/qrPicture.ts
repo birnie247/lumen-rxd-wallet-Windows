@@ -46,22 +46,24 @@ interface Size {
   height: number;
 }
 
-/** The size in a JPEG's frame header, found by walking the segments before the picture data. */
+/** The segments that may come before a JPEG's frame header: tables, application data, comments. */
+const beforeFrame = (marker: number) =>
+  [0xc4, 0xcc, 0xdb, 0xdd, 0xfe].includes(marker) || (marker >= 0xe0 && marker <= 0xef);
+
+/**
+ * The size in a JPEG's frame header, found by walking the segments before it. The walk is strict:
+ * a file that it and a real decoder could read differently must be refused, not guessed at.
+ */
 function jpegSize(view: DataView): Size | null {
   let at = 2;
   while (view.getUint8(at) === 0xff) {
     while (view.getUint8(at + 1) === 0xff) at++;
     const marker = view.getUint8(at + 1);
-    if (marker === 0xda) return null; // the picture data begins
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
-      at += 2; // a marker without a length
-      continue;
-    }
     if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
       return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
     }
     const length = view.getUint16(at + 2);
-    if (length < 2) return null;
+    if (!beforeFrame(marker) || length < 2) return null;
     at += 2 + length;
   }
   return null;
