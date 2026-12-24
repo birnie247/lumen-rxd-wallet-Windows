@@ -14,6 +14,8 @@ const svc = vi.hoisted(() => ({
   /** What the app asked to be called with on a live update. */
   onChange: null as (() => void) | null,
 }));
+/** Holds back a save of the settings until the test lets it finish. */
+const settingsSave = vi.hoisted(() => ({ held: null as Promise<void> | null, started: 0 }));
 const attention = vi.hoisted(() => ({
   windowFocused: null as unknown as AnyFn,
   announceArrival: null as unknown as AnyFn,
@@ -23,7 +25,13 @@ const attention = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (cmd: string, args: { key: string; value?: unknown }) => {
     if (cmd === "storage_get") return disk.has(args.key) ? disk.get(args.key) : null;
-    if (cmd === "storage_set") return void disk.set(args.key, args.value);
+    if (cmd === "storage_set") {
+      if (args.key === "settings") {
+        settingsSave.started += 1;
+        await settingsSave.held;
+      }
+      return void disk.set(args.key, args.value);
+    }
     if (cmd === "storage_delete") return void disk.delete(args.key);
     throw new Error(`unexpected command ${cmd}`);
   },
@@ -117,6 +125,8 @@ beforeEach(() => {
   svc.probe = vi.fn(async () => null);
   svc.broadcast = vi.fn(async (plan: PaymentPlan) => plan.txid);
   svc.onChange = null;
+  settingsSave.held = null;
+  settingsSave.started = 0;
   attention.windowFocused = vi.fn(async () => false);
   attention.announceArrival = vi.fn(async () => undefined);
 });
@@ -171,7 +181,7 @@ describe("what is there at the unlock", () => {
     expect(api.current.arrivalPending).toBe(false);
   });
 
-  it("says nothing when a Refresh during the unlock replaces that second scan", async () => {
+  it("counts a Refresh pressed during the unlock's second scan as from before the unlock settled", async () => {
     const second = deferred<ScanResult>();
     const refresh = deferred<ScanResult>();
     svc.probe.mockResolvedValue(5);
@@ -210,6 +220,23 @@ describe("what is there at the unlock", () => {
     });
     expect(api.current!.scan?.history).toHaveLength(2);
     expect(api.current!.arrivalPending).toBe(false);
+  });
+
+  it("does not settle a widened wallet when its second scan fails: the next scan that works says nothing, the one after it can", async () => {
+    svc.probe.mockResolvedValue(5);
+    svc.scan
+      .mockResolvedValueOnce(load([received(1)]))
+      .mockRejectedValueOnce(new Error("connection lost"));
+    const api = await unlocked();
+    expect(svc.scan).toHaveBeenCalledTimes(2);
+    svc.scan.mockResolvedValueOnce(load([received(1), received(2)], [token(id(3))]));
+    await act(async () => {
+      await api.current.refresh();
+    });
+    expect(api.current.scan?.history).toHaveLength(2);
+    expect(api.current.arrivalPending).toBe(false);
+    await liveUpdate(load([received(1), received(2), received(4)], [token(id(3))]));
+    expect(api.current.arrivalPending).toBe(true);
   });
 
   it("takes the first load that works as the first load when the wallet was offline at unlock", async () => {
@@ -254,6 +281,56 @@ describe("what is there at the next unlock", () => {
     });
     expect(api.current.scan?.history).toHaveLength(2);
     expect(api.current.arrivalPending).toBe(false);
+  });
+});
+
+describe("the unlock before this one", () => {
+  it("does not make a Refresh during this unlock's address search count as settled", async () => {
+    const api = await unlocked();
+    act(() => api.current.lock());
+    const search = deferred<null>();
+    svc.probe.mockReturnValueOnce(search.promise);
+    let unlocking!: Promise<void>;
+    await act(async () => {
+      unlocking = api.current.unlock(RIGHT);
+      await vi.waitFor(() => expect(svc.probe).toHaveBeenCalledTimes(2));
+    });
+    svc.scan.mockResolvedValueOnce(load([received(1), received(2)]));
+    await act(async () => {
+      await api.current.refresh();
+    });
+    expect(api.current.scan?.history).toHaveLength(2);
+    expect(api.current.arrivalPending).toBe(false);
+    await act(async () => {
+      search.resolve(null);
+      await unlocking;
+    });
+  });
+
+  it("does not unsettle this one when its address search ends late", async () => {
+    const api = await unlocked();
+    act(() => api.current.lock());
+    // This unlock widens the wallet, and the wallet locks while that is saved.
+    const save = deferred<void>();
+    settingsSave.held = save.promise;
+    svc.probe.mockResolvedValueOnce(5);
+    let earlier!: Promise<void>;
+    await act(async () => {
+      earlier = api.current.unlock(RIGHT);
+      await vi.waitFor(() => expect(settingsSave.started).toBe(1));
+    });
+    act(() => api.current.lock());
+    await act(async () => {
+      await api.current.unlock(RIGHT);
+    });
+    const arrived = load([received(1), received(2)]);
+    svc.scan.mockResolvedValue(arrived);
+    await act(async () => {
+      save.resolve();
+      await earlier;
+    });
+    await liveUpdate(arrived);
+    expect(api.current.arrivalPending).toBe(true);
   });
 });
 

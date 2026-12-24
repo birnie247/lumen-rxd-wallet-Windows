@@ -58,6 +58,8 @@ import {
 /** At most one notification in this time, however many payments arrive. */
 const ANNOUNCE_EVERY_MS = 60_000;
 
+type UnlockStage = "searching" | "widened" | "settled";
+
 /** "error": the wallet file exists but cannot be read; nothing may be created over it. */
 export type Phase = "loading" | "setup" | "unlock" | "ready" | "error";
 export type Tab = "overview" | "history" | "tokens" | "addresses" | "settings";
@@ -152,8 +154,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const lastActivityRef = useRef<number>(Date.now());
   /** What was in the wallet since the unlock; null until a scan has worked. */
   const seenRef = useRef<Seen | null>(null);
-  /** The first scan and the search for used addresses are done: what is new from here on arrived. */
-  const settledRef = useRef(false);
+  /**
+   * How far the unlock is. "searching": the first scan and the search for used
+   * addresses. "widened": that search added addresses, and no scan that covers
+   * them has been applied yet. "settled": what is new from here on arrived.
+   */
+  const unlockStageRef = useRef<UnlockStage>("searching");
   /** When the last notification was raised. A lock does not reset it. */
   const announcedAtRef = useRef(-Infinity);
 
@@ -205,11 +211,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await announceArrival();
   }, []);
 
-  /** Look for arrivals in a scan that is being shown. `settled`: the unlock had settled when it started. */
+  /** Look for arrivals in a scan that is being shown. `startedAt`: how far the unlock was when it started. */
   const noteArrivals = useCallback(
-    (result: ScanResult, settled: boolean) => {
-      if (!settled || !seenRef.current) {
+    (result: ScanResult, startedAt: UnlockStage) => {
+      if (startedAt !== "settled" || !seenRef.current) {
         seenRef.current = alreadyThere(seenRef.current, result);
+        if (startedAt === "widened") unlockStageRef.current = "settled";
         return;
       }
       const { seen, arrived } = arrivals(seenRef.current, result);
@@ -228,7 +235,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const seq = ++scanSeqRef.current;
     // Read now, not when the scan ends: a Refresh during the unlock can replace
     // its second scan and end later, and what it finds was there already.
-    const settled = settledRef.current;
+    const startedAt = unlockStageRef.current;
     // An older scan that finishes last must not replace a newer one's result.
     const current = () => session === sessionRef.current && seq === scanSeqRef.current;
     setScanning(true);
@@ -236,7 +243,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const result = await svc.scan();
       if (current()) {
         setScan(result);
-        noteArrivals(result, settled);
+        noteArrivals(result, startedAt);
       }
     } catch (e) {
       // The previous scan stays on screen: a failed refresh is not an empty wallet.
@@ -253,7 +260,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     mnemonicRef.current = null;
     probeDoneRef.current = false;
     seenRef.current = null;
-    settledRef.current = false;
+    unlockStageRef.current = "searching";
     setArrivalPending(false);
     setScan(null);
     setOnline(false);
@@ -297,7 +304,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
             const next = { ...now, receiveIndex: target };
             setSettings(next);
             await saveKey(SETTINGS_KEY, next);
+            if (stale()) return;
             svc.expandTo(target);
+            unlockStageRef.current = "widened";
             await doRescan();
           }
         } catch {
@@ -305,7 +314,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
       if (stale()) return;
-      settledRef.current = true;
+      // A widened wallet settles with the first applied scan that covers it.
+      if (unlockStageRef.current === "searching") unlockStageRef.current = "settled";
 
       void svc
         .subscribe(() => {
