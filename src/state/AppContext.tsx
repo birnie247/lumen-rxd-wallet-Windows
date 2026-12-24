@@ -156,6 +156,19 @@ async function forgetUnsettled(key: string, txid: string): Promise<void> {
   else await removeKey(UNSETTLED_KEY);
 }
 
+/**
+ * Whether a refresh still shows `coin` unspent. A payment's record spells a
+ * coin in lowercase; a scan's coins are as the server spelled them.
+ */
+function holdsCoin(scan: ScanResult, coin: string): boolean {
+  return scan.utxos.some((u) => `${u.txid.toLowerCase()}:${u.vout}` === coin);
+}
+
+/** Whether a refresh lists the payment `txid` among the wallet's transactions, however the server spelled it. */
+function listsPayment(scan: ScanResult, txid: string): boolean {
+  return scan.listed.some((id) => id.toLowerCase() === txid);
+}
+
 const Ctx = createContext<AppApi | null>(null);
 
 export function useApp(): AppApi {
@@ -199,9 +212,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * confirmed, before its password and the server's chain are checked, and
    * taken away by that send alone when it has ended, whatever the outcome. A
    * review waits until none is left. Asked about meanwhile, a server that has
-   * not seen a payment yet would get its record removed, and a send that then
-   * got no answer would leave nothing on record; a review that found no record
-   * yet would build a second payment while the first went out.
+   * not seen a payment yet would have a second one built on its coin while the
+   * first was still on its way; a review that found no record yet would build
+   * a second payment while the first went out.
    *
    * The screens send one payment at a time. The markers do not rely on that.
    * The record does: it has one entry for a wallet and chain, so a payment
@@ -482,9 +495,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * lock, a server switch or a restart does not forget it; while the server
    * cannot say, it stays on record and new payments wait. Only the record of
    * the open wallet, on the chain its server serves, is looked at.
+   *
+   * A server that has never seen the payment is not taken at its word: it may
+   * only be behind, with the payment still on its way. The wallet refreshes
+   * and looks for the coin the payment spends. While that coin is unspent, the
+   * next payment has to spend it too, and only one of the two can ever confirm.
+   *
+   * Gives what the next payment is built from: the refreshed scan, when there
+   * was a refresh, in place of the one on screen, and the coin it has to spend.
    */
   const settleEarlierPayment = useCallback(
-    async (svc: WalletService) => {
+    async (svc: WalletService): Promise<{ refreshed?: ScanResult; mustSpend?: string }> => {
       const session = sessionRef.current;
       // A payment being sent has its own answer coming: that first. (A marker
       // is taken away before it resolves, so none that has ended is waited for
@@ -499,13 +520,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // Once more: a payment may have been confirmed while the server was asked for its chain.
       await sendsEnded();
       const earlier = (await loadUnsettled(key))[key];
-      if (!earlier) return;
+      if (!earlier) return {};
       if (await svc.paymentKnown(earlier.txid)) {
         void doRescan();
         // Still on record: the user has not been told yet (forgetEarlierPayment).
         throw new EarlierPaymentSentError(earlier.txid);
       }
+      // Never seen. A record from an older version names no coin to check that against.
+      if (earlier.coin === undefined) {
+        await forgetUnsettled(key, earlier.txid);
+        return {};
+      }
+      let refreshed: ScanResult;
+      try {
+        refreshed = await svc.scan();
+      } catch {
+        // Nothing is decided, and the payment stays on record.
+        throw new Error("Couldn't check your earlier payment: the wallet could not refresh. Try again.");
+      }
+      // Unspent: the payment has not gone out, as far as this server knows.
+      if (holdsCoin(refreshed, earlier.coin)) return { refreshed, mustSpend: earlier.coin };
+      if (listsPayment(refreshed, earlier.txid)) {
+        // It went out after all, as when the server knows it.
+        void doRescan();
+        throw new EarlierPaymentSentError(earlier.txid);
+      }
+      // Something else spent the coin, so the payment can no longer confirm.
       await forgetUnsettled(key, earlier.txid);
+      return { refreshed };
     },
     [doRescan],
   );
@@ -514,8 +556,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (to: string, amount: bigint) => {
       const svc = serviceRef.current;
       if (!svc || !scan) throw new Error("Wallet is locked");
-      await settleEarlierPayment(svc);
-      return svc.buildPayment(scan.utxos, to, amount);
+      const { refreshed, mustSpend } = await settleEarlierPayment(svc);
+      return svc.buildPayment((refreshed ?? scan).utxos, to, amount, mustSpend);
     },
     [scan, settleEarlierPayment],
   );
@@ -524,8 +566,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (token: TokenHolding, to: string) => {
       const svc = serviceRef.current;
       if (!svc || !scan) throw new Error("Wallet is locked");
-      await settleEarlierPayment(svc);
-      return svc.buildTokenTransfer(scan.utxos, token, to);
+      const { refreshed, mustSpend } = await settleEarlierPayment(svc);
+      return svc.buildTokenTransfer((refreshed ?? scan).utxos, token, to, mustSpend);
     },
     [scan, settleEarlierPayment],
   );

@@ -28,6 +28,7 @@ import {
   radiantjs,
   estimateFee,
   filterFundingCandidates,
+  InsufficientFundsError,
   DUST_LIMIT,
   MIN_RELAY_FEE_RATE,
   type DerivedKey,
@@ -121,6 +122,8 @@ export interface ScanResult {
   history: HistoryItem[];
   tokens: TokenHolding[];
   perAddress: Record<string, PerAddress>;
+  /** IDs of every transaction the server listed for the wallet's addresses, read or not, shown or not. */
+  listed: string[];
 }
 
 const FETCH_CONCURRENCY = 8;
@@ -345,7 +348,15 @@ export class WalletService {
       if (xPending !== yPending) return xPending ? -1 : 1;
       return y.time - x.time || y.height - x.height;
     });
-    return { confirmed, unconfirmed, utxos, history: historyItems, tokens, perAddress };
+    return {
+      confirmed,
+      unconfirmed,
+      utxos,
+      history: historyItems,
+      tokens,
+      perAddress,
+      listed: [...heights.keys()],
+    };
   }
 
   /** An address is used when its RXD script or either token script has history. */
@@ -714,6 +725,51 @@ export class WalletService {
   }
 
   /**
+   * The plain RXD coins among `utxos`. With `mustSpend`, a coin as
+   * "<txid>:<vout>", that coin comes first, and it must be one of them: a coin
+   * that is gone, or that carries a token, cannot be spent as RXD.
+   */
+  private spendable(utxos: TaggedUtxo[], mustSpend?: string): TaggedUtxo[] {
+    const plain = filterFundingCandidates(utxos) as TaggedUtxo[];
+    if (mustSpend === undefined) return plain;
+    const required = plain.find((u) => coinOf(u) === mustSpend);
+    if (!required) throw new Error("Internal error: the coin an earlier payment used is not spendable");
+    return [required, ...plain.filter((u) => coinOf(u) !== mustSpend)];
+  }
+
+  /**
+   * The coins that pay `target` and the fee, as the SDK selects them: the
+   * largest first, until they cover both with room for change.
+   * `extraInputBytes` is the size of an input the caller adds itself.
+   *
+   * With `mustSpend`, that coin is the first of them: alone when it covers
+   * both by the same rule, and otherwise with the SDK's choice among the other
+   * coins for what is still missing.
+   */
+  private selectFunding(
+    utxos: TaggedUtxo[],
+    target: bigint,
+    extraInputBytes: bigint,
+    mustSpend?: string,
+  ): TaggedUtxo[] {
+    const select = (from: TaggedUtxo[], amount: bigint, extra: bigint) =>
+      selectRxdFunding(from, amount, this.feeRate, {
+        baseOutputCount: 1,
+        extraInputBytes: extra,
+        withChange: true,
+      }).inputs as TaggedUtxo[];
+    if (mustSpend === undefined) return select(utxos, target, extraInputBytes);
+    const [required, ...others] = this.spendable(utxos, mustSpend);
+    try {
+      return select([required], target, extraInputBytes);
+    } catch (e) {
+      if (!(e instanceof InsufficientFundsError)) throw e;
+    }
+    // 148 bytes more: the required coin's own input, as the SDK counts one.
+    return [required, ...select(others, target - required.value, extraInputBytes + 148n)];
+  }
+
+  /**
    * The most one payment can send: every spendable output in, one output, no
    * change. The fee is the SDK's size estimate plus the 20 bytes of margin
    * buildTx adds to its own, so the real rate never falls below the floor.
@@ -735,8 +791,12 @@ export class WalletService {
    * Funding is gathered ref-safely across all wallet addresses (token-bearing
    * UTXOs are excluded and can never be signed away), each input is signed with
    * its own key, and change returns to the current receive address.
+   *
+   * `mustSpend` is a coin as "<txid>:<vout>". The transaction spends it, and
+   * plan.coin is that same coin: no other payment that spends it can confirm
+   * beside this one.
    */
-  buildPayment(utxos: TaggedUtxo[], to: string, amount: bigint): PaymentPlan {
+  buildPayment(utxos: TaggedUtxo[], to: string, amount: bigint, mustSpend?: string): PaymentPlan {
     if (amount <= 0n) throw new Error("Amount must be greater than zero");
     const check = checkAddress(to, this.network);
     if (!check.ok) throw new Error(check.error);
@@ -746,12 +806,9 @@ export class WalletService {
     // Max spends every spendable output with no change. Coin selection always
     // keeps room for a change output, so it could never reach that amount.
     const sweep = amount === this.maxSendable(utxos);
-    const inputs: TaggedUtxo[] = sweep
-      ? (filterFundingCandidates(utxos) as TaggedUtxo[])
-      : (selectRxdFunding(utxos, amount, feeRate, {
-          baseOutputCount: 1,
-          withChange: true,
-        }).inputs as TaggedUtxo[]);
+    const inputs = sweep
+      ? this.spendable(utxos, mustSpend)
+      : this.selectFunding(utxos, amount, 0n, mustSpend);
 
     const keys = this.signingKeys();
     const wifs = inputs.map((u) => {
@@ -808,8 +865,16 @@ export class WalletService {
    * signed with its own owner's key. The SDK's transferToken signed every
    * input with one key, which gave an invalid transaction as soon as the
    * token, or the fee, sat on another address.
+   *
+   * `mustSpend` is a coin as "<txid>:<vout>". The transaction spends it, as
+   * the first input that pays its fee, and plan.coin is that same coin.
    */
-  buildTokenTransfer(utxos: TaggedUtxo[], token: TokenHolding, to: string): TokenTransferPlan {
+  buildTokenTransfer(
+    utxos: TaggedUtxo[],
+    token: TokenHolding,
+    to: string,
+    mustSpend?: string,
+  ): TokenTransferPlan {
     const check = checkAddress(to, this.network);
     if (!check.ok) throw new Error(check.error);
     const destination = to.trim();
@@ -817,16 +882,12 @@ export class WalletService {
     if (!ref) throw new Error("Internal error: not a token output script");
 
     // Spending an output that carries a ref would burn that token.
-    const funding = filterFundingCandidates(utxos) as TaggedUtxo[];
+    const funding = this.spendable(utxos, mustSpend);
     if (funding.length === 0) {
       throw new Error("No RXD in this wallet to pay the network fee. Receive some RXD first.");
     }
     // The same allowance as the SDK's own transfer: 148 bytes for the token input.
-    const feeInputs = selectRxdFunding(funding, 0n, this.feeRate, {
-      baseOutputCount: 1,
-      extraInputBytes: 148n,
-      withChange: true,
-    }).inputs as TaggedUtxo[];
+    const feeInputs = this.selectFunding(funding, 0n, 148n, mustSpend);
 
     const keys = this.signingKeys();
     const owners = [token.ownerAddress, ...feeInputs.map((u) => u.address)];

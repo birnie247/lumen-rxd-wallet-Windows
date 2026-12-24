@@ -75,3 +75,16 @@ export function outputTotal(hex: string): bigint {
   const tx = new radiantjs.Transaction(hex);
   return tx.outputs.reduce((s: bigint, o: any) => s + BigInt(o.satoshis), 0n);
 }
+
+/** A fixture UTXO as a payment's record writes a coin: "<txid>:<vout>". */
+export function coin(utxo: { txid: string; vout: number }): string {
+  return `${utxo.txid}:${utxo.vout}`;
+}
+
+/** The coins a raw transaction spends, in the order of its inputs. */
+export function spentBy(hex: string): string[] {
+  const tx = new radiantjs.Transaction(hex);
+  return tx.inputs.map(
+    (input: any) => `${radiantjs.deps.Buffer.from(input.prevTxId).toString("hex")}:${input.outputIndex}`,
+  );
+}
