@@ -272,7 +272,14 @@ export class WalletService {
     this._discovered = await this.discoverAddresses();
     const ourScripts = new Set(this._discovered.map((k) => p2pkhScript(k.address)));
 
-    // 2) Balances + UTXOs + per-address activity over every address the walk
+    // 2) Tokens, from each known address's token indexes. They are read before
+    //    the histories below: a transaction the server indexes in between is
+    //    then in its history too. The other way round, the wallet's own token
+    //    transfer could show a token output whose transaction is not listed,
+    //    and arrivals.ts would take it for one that someone else sent.
+    const { tokens, listedTokens } = await this.scanTokens(this._discovered);
+
+    // 3) Balances + UTXOs + per-address activity over every address the walk
     //    found, not only the window up to the receive index: after a restore
     //    the index is back at 0, and change on a higher address must still
     //    count and be spendable.
@@ -312,11 +319,9 @@ export class WalletService {
       }
     }
 
-    // 3) History from raw hex + prevout resolution (correct signed net, fee
+    // 4) History from raw hex + prevout resolution (correct signed net, fee
     //    included).
     const historyItems = await this.buildHistory(heights, ourScripts);
-    // 4) Tokens, from each known address's token indexes.
-    const { tokens, listedTokens } = await this.scanTokens(this._discovered);
 
     // Unconfirmed first (they have no block time yet), then newest first.
     historyItems.sort((x, y) => {

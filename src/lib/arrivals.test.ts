@@ -43,7 +43,7 @@ describe("payments", () => {
       listedTokens: [`${C}:0`],
     };
     const seen = alreadyThere(null, load);
-    expect(seen).toEqual({ ids: new Set([A, B]), tokens: new Set([`${C}:0`]), floor: 100 });
+    expect(seen).toEqual({ ids: new Set([A, B, C]), tokens: new Set([`${C}:0`]), floor: 100 });
     expect(arrivals(seen, load).arrived).toBe(false);
   });
 
@@ -55,7 +55,7 @@ describe("payments", () => {
       listedTokens: [`${C}:0`],
     };
     const seen = alreadyThere(alreadyThere(null, UNLOCKED), second);
-    expect(seen).toEqual({ ids: new Set([A, B]), tokens: new Set([`${C}:0`]), floor: 120 });
+    expect(seen).toEqual({ ids: new Set([A, B, C]), tokens: new Set([`${C}:0`]), floor: 120 });
     expect(arrivals(seen, second).arrived).toBe(false);
     // What only the earlier load had stays seen, and the floor does not drop.
     expect(alreadyThere(seen, EMPTY)).toEqual(seen);
@@ -245,6 +245,45 @@ describe("tokens", () => {
     const seen = alreadyThere(null, { ...UNLOCKED, listedTokens: [`${B}:0`] });
     const load: Load = { ...UNLOCKED, tokens: [holding(B)], listedTokens: [`${B}:0`] };
     expect(arrivals(seen, load).arrived).toBe(false);
+  });
+
+  it("does not fire for a second output of a token transaction that was there at unlock", () => {
+    const atUnlock: Load = { ...UNLOCKED, tokens: [holding(B, 0)], listedTokens: [`${B}:0`] };
+    const load: Load = {
+      ...UNLOCKED,
+      tokens: [holding(B, 0), holding(B, 1)],
+      listedTokens: [`${B}:0`, `${B}:1`],
+    };
+    const after = arrivals(alreadyThere(null, atUnlock), load);
+    expect(after.arrived).toBe(false);
+    expect(after.seen.tokens.has(`${B}:1`)).toBe(true);
+  });
+
+  it("does not fire for a transaction known at unlock through its token output and listed with a received row later", () => {
+    const atUnlock: Load = { ...UNLOCKED, tokens: [holding(B)], listedTokens: [`${B}:0`] };
+    for (const height of [0, 101]) {
+      const load: Load = { ...atUnlock, history: [row(B, height), row(A, 100)], listed: [A, B] };
+      expect(arrivals(alreadyThere(null, atUnlock), load).arrived).toBe(false);
+    }
+  });
+
+  it("says nothing when an unbound row that looked received, with a token output, turns out to be the wallet's own payment", () => {
+    const unread: Load = {
+      history: [row(B, 0, "received", false), row(A, 100)],
+      tokens: [holding(B)],
+      listed: [A, B],
+      listedTokens: [`${B}:0`],
+    };
+    const waiting = arrivals(alreadyThere(null, UNLOCKED), unread);
+    expect(waiting.arrived).toBe(false);
+    expect(waiting.seen.ids.has(B)).toBe(false);
+    expect(waiting.seen.tokens.has(`${B}:0`)).toBe(false);
+
+    const read: Load = { ...unread, history: [row(B, 0, "sent"), row(A, 100)] };
+    const after = arrivals(waiting.seen, read);
+    expect(after.arrived).toBe(false);
+    expect(after.seen.ids.has(B)).toBe(true);
+    expect(after.seen.tokens.has(`${B}:0`)).toBe(true);
   });
 });
 

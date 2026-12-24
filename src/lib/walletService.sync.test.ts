@@ -204,6 +204,29 @@ describe("what was read in full, and what the server listed", () => {
     serve(svc, ids, {});
     expect((await svc.scan()).listed).toEqual(ids);
   });
+
+  it("asks the token indexes before the RXD histories", async () => {
+    const svc = makeWallet();
+    quietServer(svc);
+    const addresses = new Set(svc.addresses.map((k) => k.address));
+    const tokenHashes = new Set([...addresses].flatMap((a) => tokenScriptHashesFor(a).map((t) => t.hash)));
+    const asked: string[] = [];
+    vi.spyOn(svc.client, "listUnspent").mockImplementation(async (key: string) => {
+      if (tokenHashes.has(key)) asked.push("token index");
+      return [];
+    });
+    vi.spyOn(svc.client, "getHistory").mockImplementation(async (key: string) => {
+      if (addresses.has(key)) asked.push("history");
+      return [];
+    });
+    await svc.scan();
+    // Each address's history is asked for twice: by the address walk, then for the list itself.
+    expect(asked).toEqual([
+      ...Array(addresses.size).fill("history"),
+      ...Array(tokenHashes.size).fill("token index"),
+      ...Array(addresses.size).fill("history"),
+    ]);
+  });
 });
 
 describe("live updates", () => {

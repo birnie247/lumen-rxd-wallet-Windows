@@ -18,13 +18,16 @@ export type Load = Pick<ScanResult, "history" | "tokens" | "listed" | "listedTok
  * `seen` is null for the first such load.
  */
 export function alreadyThere(seen: Seen | null, load: Load): Seen {
+  const outputs = [...load.listedTokens, ...load.tokens.map((token) => `${token.txid}:${token.vout}`)];
   return {
-    ids: new Set([...(seen?.ids ?? []), ...load.listed, ...load.history.map((row) => row.txid)]),
-    tokens: new Set([
-      ...(seen?.tokens ?? []),
-      ...load.listedTokens,
-      ...load.tokens.map((token) => `${token.txid}:${token.vout}`),
+    ids: new Set([
+      ...(seen?.ids ?? []),
+      ...load.listed,
+      ...load.history.map((row) => row.txid),
+      // A transaction known only through its token output was there too.
+      ...outputs.map((output) => output.split(":")[0]),
     ]),
+    tokens: new Set([...(seen?.tokens ?? []), ...outputs]),
     floor: Math.max(seen?.floor ?? 0, ...load.history.map((row) => row.height)),
   };
 }
@@ -38,11 +41,13 @@ export function alreadyThere(seen: Seen | null, load: Load): Seen {
  * received.
  *
  * A transaction is announced once, whatever its token outputs do: its row
- * decides, and a token waits for that row. Only when none of the wallet's RXD
- * addresses is part of the transaction does the token itself count, since
- * someone else sent it. Such a token still counts as new when it is old and on
- * an address added after the unlock settled, because a token holding carries
- * no block height.
+ * decides, and a token waits for that row. Only when the scan did not list the
+ * transaction for any of the wallet's RXD addresses does the token itself
+ * count: someone else sent it. That relies on the scan reading the token
+ * indexes before the histories; the other way round, the wallet's own transfer
+ * could show its token first. Such a token still counts as new when it is old
+ * and on an address added after the unlock settled, because a token holding
+ * carries no block height.
  */
 export function arrivals(seen: Seen, load: Load): { seen: Seen; arrived: boolean } {
   const fresh = load.history.filter((row) => row.bound && !seen.ids.has(row.txid));
