@@ -18,9 +18,10 @@ import {
 } from "../components/ui";
 import { SeedWords } from "../components/SeedWords";
 import { openExternal } from "../lib/explorer";
+import { showMyNamesOn } from "../lib/ownNames";
 import { assessPassword, MIN_PASSWORD_LENGTH } from "../lib/password";
 import { useScreenCaptureBlock } from "../lib/screenCapture";
-import { defaultEndpoint, isDefaultOperator, resolveEndpoint } from "../lib/servers";
+import { defaultEndpoint } from "../lib/servers";
 import { checkEndpoint } from "../lib/settings";
 
 export function SettingsView() {
@@ -144,7 +145,7 @@ export function SettingsView() {
         >
           <input
             type="checkbox"
-            checked={settings.showMyNames ?? isDefaultOperator(settings.network, resolveEndpoint(settings))}
+            checked={showMyNamesOn(settings)}
             disabled={!settings.nameLookups}
             onChange={(e) => void updateSettings({ showMyNames: e.target.checked })}
             className="h-4 w-4 accent-accent"

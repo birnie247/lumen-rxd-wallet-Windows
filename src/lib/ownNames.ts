@@ -184,11 +184,12 @@ export async function findOwnNames(
   return { status: "ok", names: names.sort((a, b) => (a.name < b.name ? -1 : 1)) };
 }
 
-/** Whether the wallet may ask for its names now: mainnet, name lookups on, and "Show my names" on or, while not yet chosen, the default operator's server. */
+/** Whether "Show my names" is on: the user's choice or, while not yet chosen, whether the wallet's server is the default operator's. */
+export function showMyNamesOn(settings: Settings): boolean {
+  return settings.showMyNames ?? isDefaultOperator(settings.network, resolveEndpoint(settings));
+}
+
+/** Whether the wallet may ask for its names now: mainnet, name lookups on, and "Show my names" on. */
 export function ownNamesEnabled(settings: Settings): boolean {
-  return (
-    settings.network === "mainnet" &&
-    settings.nameLookups &&
-    (settings.showMyNames ?? isDefaultOperator(settings.network, resolveEndpoint(settings)))
-  );
+  return settings.network === "mainnet" && settings.nameLookups && showMyNamesOn(settings);
 }

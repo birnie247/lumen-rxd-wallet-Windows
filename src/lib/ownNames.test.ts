@@ -12,6 +12,7 @@ import {
   OWNED_URL,
   ownNamesEnabled,
   SHOWN_FOR_MS,
+  showMyNamesOn,
   shownNames,
   type OwnName,
 } from "./ownNames";
@@ -601,6 +602,22 @@ describe("addressesToAsk", () => {
   });
 });
 
+describe("showMyNamesOn", () => {
+  const OTHER = "wss://electrumx.radiant4people.com:50022";
+  const on = (patch: Partial<Settings>) => showMyNamesOn({ ...DEFAULT_SETTINGS, showMyNames: null, ...patch });
+
+  it("goes by the server until the user chooses, then by the choice", () => {
+    expect(on({})).toBe(true);
+    expect(on({ customEndpoint: OTHER })).toBe(false);
+    expect(on({ showMyNames: false })).toBe(false);
+    expect(on({ customEndpoint: OTHER, showMyNames: true })).toBe(true);
+  });
+
+  it("does not depend on name lookups", () => {
+    expect(on({ nameLookups: false })).toBe(true);
+  });
+});
+
 describe("ownNamesEnabled", () => {
   const OTHER = "wss://electrumx.radiant4people.com:50022";
   const on = (patch: Partial<Settings>) => ownNamesEnabled({ ...DEFAULT_SETTINGS, showMyNames: null, ...patch });
@@ -611,6 +628,19 @@ describe("ownNamesEnabled", () => {
 
   it("is off on another operator's server until the user chooses", () => {
     expect(on({ customEndpoint: OTHER })).toBe(false);
+  });
+
+  it("is off on a server the list does not know until the user chooses", () => {
+    expect(on({ customEndpoint: "wss://my.node:50022" })).toBe(false);
+  });
+
+  it("is on for the default operator's server typed by hand", () => {
+    expect(on({ customEndpoint: "wss://rxdexplorer.com:443/" })).toBe(true);
+    expect(on({ customEndpoint: "WSS://RXDEXPLORER.COM:443/" })).toBe(true);
+  });
+
+  it("is off on another host under the default operator's name", () => {
+    expect(on({ customEndpoint: "wss://www.rxdexplorer.com" })).toBe(false);
   });
 
   it("follows the user's choice on every server", () => {
