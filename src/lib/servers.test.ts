@@ -70,6 +70,12 @@ describe("who is asked for a second opinion", () => {
   ])("never asks the wallet's own operator for %s, written with a trailing dot", (endpoint, asked) => {
     expect(urls(endpoint)).toEqual(asked);
   });
+  it.each([
+    ["wss://electrumx2.radiant4people.com..:50022", [CORE]],
+    ["wss://electrumx.radiantcore.org..", [R4P]],
+  ])("never asks the wallet's own operator for %s, written with two trailing dots", (endpoint, asked) => {
+    expect(urls(endpoint)).toEqual(asked);
+  });
   it("gives one server when one is asked for, and none on a network without servers", () => {
     expect(crossCheckCandidates("mainnet", "wss://rxdexplorer.com", 1).map((s) => s.url)).toEqual([R4P]);
     expect(crossCheckCandidates("testnet", "wss://my.node:50022")).toEqual([]);
