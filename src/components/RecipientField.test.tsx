@@ -2,8 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { P2SH_ADDRESS, makeWallet, OTHER_ADDRESS } from "../test/fixtures";
+import { readQrFromImage, type QrRead } from "../lib/qrPicture";
 import type { NameResolution, resolveName } from "../lib/waveNames";
 import { RecipientField, useRecipient, type RecipientControl } from "./RecipientField";
+
+// No test here decodes a real picture.
+vi.mock("../lib/qrPicture", () => ({ readQrFromImage: vi.fn() }));
+const readPicture = vi.mocked(readQrFromImage);
 
 const ADDRESS = OTHER_ADDRESS;
 const SECOND_ADDRESS = makeWallet().currentAddress.address;
@@ -53,6 +58,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   resolve = vi.fn<typeof resolveName>(async () => agreed());
   onLinkAmount = vi.fn<(photons: bigint) => void>();
+  readPicture.mockReset();
 });
 afterEach(() => {
   cleanup();
@@ -64,7 +70,7 @@ describe("what the field says", () => {
     show();
     expect(input().placeholder).toBe("Address or name.rxd");
     expect(control.state).toEqual({ kind: "empty" });
-    expect(page()).toBe("Recipient");
+    expect(page()).toBe("RecipientQR picture");
   });
 
   it("gives the reader's reason for text it can't use", () => {
@@ -77,7 +83,7 @@ describe("what the field says", () => {
   it("says nothing under an address", () => {
     show();
     type(ADDRESS);
-    expect(page()).toBe("Recipient");
+    expect(page()).toBe("RecipientQR picture");
   });
 
   it("says when lookups are off", () => {
@@ -322,5 +328,230 @@ describe("confirmUnchanged", () => {
     await act(async () => answer(agreed()));
     expect(await asked).toBe(false);
     expect(control.address).toBe(SECOND_ADDRESS);
+  });
+});
+
+describe("a picture of a QR code", () => {
+  const NO_CODE = "No QR code was found in that picture.";
+  const says = (text: string): QrRead => ({ ok: true, text });
+  const noCode: QrRead = { ok: false, reason: NO_CODE };
+  const picture = () => new File(["picture"], "code.png", { type: "image/png" });
+  const button = () => screen.getByRole("button", { name: /QR picture|Reading…/ }) as HTMLButtonElement;
+  const fileInput = () => document.querySelector('input[type="file"]') as HTMLInputElement;
+
+  /** Choose a file, and let its read settle. */
+  const choose = (file: File) =>
+    act(async () => void fireEvent.change(fileInput(), { target: { files: [file] } }));
+
+  /** Paste, and let any read settle. False when the field took the paste over. */
+  async function paste(files: File[], text = "", items: { kind: string; type: string; getAsFile: () => File }[] = []) {
+    let untouched!: boolean;
+    await act(async () => {
+      const getData = (type: string) => (type === "text" || type === "text/plain" ? text : "");
+      untouched = fireEvent.paste(input(), { clipboardData: { files, items, getData } });
+    });
+    return untouched;
+  }
+
+  it("opens the file chooser for pictures", () => {
+    show();
+    const opened = vi.spyOn(fileInput(), "click").mockImplementation(() => {});
+    fireEvent.click(button());
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(fileInput().accept).toBe("image/png,image/jpeg,image/webp,image/gif,image/bmp");
+  });
+
+  it("fills the field with an address read from a chosen picture", async () => {
+    readPicture.mockResolvedValue(says(ADDRESS));
+    show();
+    const file = picture();
+    await choose(file);
+    expect(readPicture).toHaveBeenCalledTimes(1);
+    expect(readPicture.mock.calls[0][0]).toBe(file);
+    expect(input().value).toBe(ADDRESS);
+    expect(control.address).toBe(ADDRESS);
+  });
+
+  it("replaces a link read from a picture by its address and hands the amount on", async () => {
+    readPicture.mockResolvedValue(says(`radiant:${ADDRESS}?amount=1.5`));
+    show();
+    await choose(picture());
+    expect(input().value).toBe(ADDRESS);
+    expect(onLinkAmount).toHaveBeenCalledTimes(1);
+    expect(onLinkAmount).toHaveBeenCalledWith(150_000_000n);
+  });
+
+  it("fills the field through the screen's own setText", async () => {
+    // The token transfer wraps setText to clear what it said about the last recipient.
+    const edited = vi.fn();
+    function Wrapping() {
+      control = useRecipient({ network: "mainnet", lookupsEnabled: true, onLinkAmount, resolve });
+      const setText = (text: string) => {
+        edited(text);
+        control.setText(text);
+      };
+      return <RecipientField control={{ ...control, setText }} />;
+    }
+    readPicture.mockResolvedValue(says(ADDRESS));
+    render(<Wrapping />);
+    await choose(picture());
+    expect(edited.mock.calls).toEqual([[ADDRESS]]);
+    expect(input().value).toBe(ADDRESS);
+  });
+
+  it("shows the reader's reason for a Bitcoin address and leaves the field as it was", async () => {
+    readPicture.mockResolvedValue(says("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"));
+    show();
+    type(ADDRESS);
+    await choose(picture());
+    expect(screen.getByText("That is a Bitcoin address. Lumen sends RXD only.")).toBeTruthy();
+    expect(input().value).toBe(ADDRESS);
+    expect(control.address).toBe(ADDRESS);
+  });
+
+  it("shows the sentence when no code is found", async () => {
+    readPicture.mockResolvedValue(noCode);
+    show();
+    await choose(picture());
+    expect(screen.getByText(NO_CODE)).toBeTruthy();
+    expect(input().value).toBe("");
+  });
+
+  it("clears the reason at the next edit", async () => {
+    readPicture.mockResolvedValue(noCode);
+    show();
+    await choose(picture());
+    expect(screen.getByText(NO_CODE)).toBeTruthy();
+    type(ADDRESS);
+    expect(screen.queryByText(NO_CODE)).toBeNull();
+  });
+
+  it("clears the reason at the next picture", async () => {
+    readPicture.mockResolvedValueOnce(noCode);
+    show();
+    await choose(picture());
+    expect(screen.getByText(NO_CODE)).toBeTruthy();
+    readPicture.mockReturnValueOnce(new Promise(() => {}));
+    await choose(picture());
+    expect(screen.queryByText(NO_CODE)).toBeNull();
+  });
+
+  it("says it is reading, and ignores a second picture meanwhile", async () => {
+    let answer!: (read: QrRead) => void;
+    readPicture.mockReturnValue(new Promise((r) => (answer = r)));
+    show();
+    await choose(picture());
+    expect(button().textContent).toBe("Reading…");
+    expect(button().disabled).toBe(true);
+
+    await choose(picture());
+    expect(await paste([picture()], SECOND_ADDRESS)).toBe(false);
+    expect(readPicture).toHaveBeenCalledTimes(1);
+    expect(input().value).toBe("");
+
+    await act(async () => answer(says(ADDRESS)));
+    expect(input().value).toBe(ADDRESS);
+    expect(button().textContent).toBe("QR picture");
+    expect(button().disabled).toBe(false);
+  });
+
+  it("can read the same file twice in a row", async () => {
+    readPicture.mockResolvedValue(noCode);
+    show();
+    const file = picture();
+    for (const reads of [1, 2]) {
+      // What a browser holds after a choice; it reports no change while this stays the same.
+      Object.defineProperty(fileInput(), "value", { configurable: true, writable: true, value: "chosen" });
+      await choose(file);
+      expect(fileInput().value).toBe("");
+      expect(readPicture).toHaveBeenCalledTimes(reads);
+    }
+  });
+
+  it("uses the code when the clipboard has a QR picture and other text", async () => {
+    readPicture.mockResolvedValue(says(ADDRESS));
+    show();
+    expect(await paste([picture()], "https://example.com/pay")).toBe(false);
+    expect(input().value).toBe(ADDRESS);
+  });
+
+  it("reads a picture that the clipboard lists only among its items", async () => {
+    readPicture.mockResolvedValue(says(ADDRESS));
+    show();
+    const file = picture();
+    expect(await paste([], "", [{ kind: "file", type: file.type, getAsFile: () => file }])).toBe(false);
+    expect(readPicture.mock.calls[0][0]).toBe(file);
+    expect(input().value).toBe(ADDRESS);
+  });
+
+  it("pastes the text when the clipboard's picture holds no code", async () => {
+    readPicture.mockResolvedValue(noCode);
+    show();
+    type("old text");
+    await paste([picture()], `${ADDRESS}\r\n`); // a spreadsheet ends a cell's text with a line break
+    expect(control.text).toBe(ADDRESS);
+    expect(control.address).toBe(ADDRESS);
+    expect(screen.queryByText(NO_CODE)).toBeNull();
+  });
+
+  it("pastes the text when the picture's code is not one this wallet can pay", async () => {
+    readPicture.mockResolvedValue(says("https://example.com/pay"));
+    show();
+    await paste([picture()], ADDRESS);
+    expect(input().value).toBe(ADDRESS);
+    expect(page()).toBe("RecipientQR picture");
+  });
+
+  it("holds pasted text of several lines as the field shows it", async () => {
+    readPicture.mockResolvedValue(noCode);
+    show();
+    await paste([picture()], "one\r\ntwo\n");
+    expect(control.text).toBe("one two");
+    expect(input().value).toBe("one two");
+  });
+
+  it("shows the reason when a pasted picture holds no code and there is no text", async () => {
+    readPicture.mockResolvedValue(noCode);
+    show();
+    type(ADDRESS);
+    expect(await paste([picture()])).toBe(false);
+    expect(screen.getByText(NO_CODE)).toBeTruthy();
+    expect(input().value).toBe(ADDRESS);
+  });
+
+  it("leaves a paste of text alone", async () => {
+    show();
+    expect(await paste([], ADDRESS)).toBe(true);
+    expect(readPicture).not.toHaveBeenCalled();
+  });
+
+  it("leaves a paste of a file that is no picture alone", async () => {
+    show();
+    expect(await paste([new File(["text"], "notes.txt", { type: "text/plain" })], ADDRESS)).toBe(true);
+    expect(readPicture).not.toHaveBeenCalled();
+  });
+
+  it("gives what a picture says to the reader only", async () => {
+    readPicture.mockResolvedValue(says("ryan.rxd"));
+    show();
+    await choose(picture());
+    expect(input().value).toBe("ryan.rxd");
+    expect(screen.getByText("Looking up ryan.rxd…")).toBeTruthy();
+    expect(resolve).not.toHaveBeenCalled();
+    await wait(400);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve.mock.calls[0][0]).toBe("ryan.rxd");
+    expect(control.payingName).toBe("ryan.rxd");
+    expect(onLinkAmount).not.toHaveBeenCalled();
+  });
+
+  it("looks nothing up for a picture the reader refuses", async () => {
+    readPicture.mockResolvedValue(says("https://example.com/ryan.rxd"));
+    show();
+    await choose(picture());
+    await wait(400);
+    expect(screen.getByText("That is a web link, not a Radiant address.")).toBeTruthy();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(onLinkAmount).not.toHaveBeenCalled();
   });
 });
