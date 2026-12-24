@@ -5,8 +5,8 @@
  * as RXD funding (ref-safe selection) so viewing/transferring here can't burn
  * anything.
  */
-import { useState } from "react";
-import { useApp, friendly, NotSentError } from "../state/AppContext";
+import { useEffect, useState } from "react";
+import { useApp, friendly, EarlierPaymentSentError, NotSentError } from "../state/AppContext";
 import type { TokenHolding, TokenTransferPlan } from "../lib/walletService";
 import { fmtRxd, fmtUnits, shortHash } from "../lib/format";
 import {
@@ -107,7 +107,7 @@ function TokenCard({ token, onTransfer }: { token: TokenHolding; onTransfer: () 
 }
 
 function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () => void }) {
-  const { scan, settings, prepareTransfer, broadcastPayment } = useApp();
+  const { scan, settings, prepareTransfer, broadcastPayment, forgetEarlierPayment } = useApp();
   const [linkAmountDropped, setLinkAmountDropped] = useState(false);
   const recipient = useRecipient({
     network: settings.network,
@@ -119,7 +119,17 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
   const [planName, setPlanName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The earlier payment that `error` has just said went out.
+  const [toldSent, setToldSent] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+
+  // Runs once that message is on screen: only then may the wallet forget the
+  // payment. If it cannot, it stays on record and the next review says so again.
+  useEffect(() => {
+    if (!toldSent) return;
+    setToldSent(null);
+    void forgetEarlierPayment(toldSent).catch(() => undefined);
+  }, [toldSent, forgetEarlierPayment]);
 
   const editRecipient = (text: string) => {
     setError(null);
@@ -140,6 +150,7 @@ function TransferModal({ token, onClose }: { token: TokenHolding; onClose: () =>
       setPlanName(recipient.payingName);
     } catch (e) {
       setError(friendly(e));
+      if (e instanceof EarlierPaymentSentError) setToldSent(e.txid);
     } finally {
       setBusy(false);
     }

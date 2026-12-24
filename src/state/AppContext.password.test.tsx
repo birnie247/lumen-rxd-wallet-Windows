@@ -44,6 +44,12 @@ vi.mock("../lib/walletService", () => ({
     maxSendable() {
       return 0n;
     }
+    async provenChain() {
+      return "mainnet";
+    }
+    get firstAddress() {
+      return "1x";
+    }
     get currentAddress() {
       return { address: "1x", path: "m", index: 0 };
     }

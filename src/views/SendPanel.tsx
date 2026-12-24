@@ -3,9 +3,9 @@
  * signed transaction (its exact fee and change) and the wallet password before
  * it is broadcast.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { rxdToPhotons, photonsToRxd } from "@radiant-core/sdk";
-import { useApp, friendly, NotSentError } from "../state/AppContext";
+import { useApp, friendly, EarlierPaymentSentError, NotSentError } from "../state/AppContext";
 import type { PaymentPlan } from "../lib/walletService";
 import { fmtRxd } from "../lib/format";
 import {
@@ -26,7 +26,7 @@ import { openExternal, explorerTxUrl } from "../lib/explorer";
 const amountText = (photons: bigint) => photonsToRxd(photons).replace(/\.?0+$/, "");
 
 export function SendPanel() {
-  const { scan, settings, maxSendable, prepareSend, broadcastPayment } = useApp();
+  const { scan, settings, maxSendable, prepareSend, broadcastPayment, forgetEarlierPayment } = useApp();
   const [amount, setAmount] = useState("");
   const recipient = useRecipient({
     network: settings.network,
@@ -39,7 +39,17 @@ export function SendPanel() {
   const [preparing, setPreparing] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  // The earlier payment that `sendError` has just said went out.
+  const [toldSent, setToldSent] = useState<string | null>(null);
   const [result, setResult] = useState<{ txid: string; fee: bigint } | null>(null);
+
+  // Runs once that message is on screen: only then may the wallet forget the
+  // payment. If it cannot, it stays on record and the next review says so again.
+  useEffect(() => {
+    if (!toldSent) return;
+    setToldSent(null);
+    void forgetEarlierPayment(toldSent).catch(() => undefined);
+  }, [toldSent, forgetEarlierPayment]);
 
   const fundingTotal = useMemo(() => {
     let t = 0n;
@@ -110,6 +120,7 @@ export function SendPanel() {
       setPlanName(recipient.payingName);
     } catch (e) {
       setSendError(friendly(e));
+      if (e instanceof EarlierPaymentSentError) setToldSent(e.txid);
     } finally {
       setPreparing(false);
     }

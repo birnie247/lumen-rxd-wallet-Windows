@@ -15,10 +15,15 @@ vi.mock("../state/AppContext", () => ({
   useApp: () => app.current,
   friendly: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   NotSentError: class NotSentError extends Error {},
+  EarlierPaymentSentError: class EarlierPaymentSentError extends Error {
+    constructor(readonly txid: string) {
+      super(`Your previous payment went out after all (transaction ${txid}).`);
+    }
+  },
 }));
 vi.mock("../lib/explorer", () => ({ openExternal: vi.fn(), explorerTxUrl: () => "" }));
 
-import { NotSentError } from "../state/AppContext";
+import { EarlierPaymentSentError, NotSentError } from "../state/AppContext";
 import { TokensView } from "./TokensView";
 
 beforeEach(() => {
@@ -170,5 +175,52 @@ describe("the recipient of a token transfer", () => {
     expect(screen.getByText("The recipient changed. Check it, then review again.")).toBeTruthy();
     expect(screen.queryByText("Confirm FT transfer")).toBeNull();
     expect(prepareTransfer).not.toHaveBeenCalled();
+  });
+});
+
+describe("an earlier payment that went out after all", () => {
+  const EARLIER = "cd".repeat(32);
+  const message = new EarlierPaymentSentError(EARLIER).message;
+
+  /** Open the transfer dialog and fill in a recipient. */
+  function openTransfer() {
+    const view = render(<TokensView />);
+    fireEvent.click(screen.getByText("Transfer"));
+    fireEvent.change(recipient(), { target: { value: OTHER_ADDRESS } });
+    return view;
+  }
+  const pressReview = () => act(async () => void fireEvent.click(screen.getByText("Review")));
+
+  it("is said on screen, and only then forgotten", async () => {
+    const onScreen: boolean[] = [];
+    // The first time the wallet cannot forget it: it is said, and forgotten, again.
+    const forgetEarlierPayment = vi.fn(async () => {
+      onScreen.push(screen.queryByText(message) !== null);
+      if (onScreen.length === 1) throw new Error("The wallet file could not be saved");
+    });
+    const prepareTransfer = vi.fn().mockRejectedValue(new EarlierPaymentSentError(EARLIER));
+    setApp({ prepareTransfer, forgetEarlierPayment });
+    openTransfer();
+    await pressReview();
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByText("Confirm FT transfer")).toBeNull();
+    expect(forgetEarlierPayment.mock.calls).toEqual([[EARLIER]]);
+
+    await pressReview();
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(forgetEarlierPayment.mock.calls).toEqual([[EARLIER], [EARLIER]]);
+    expect(onScreen).toEqual([true, true]);
+  });
+
+  it("stays on record when the message could not be shown", async () => {
+    let fail!: (e: Error) => void;
+    const prepareTransfer = vi.fn(() => new Promise((_, reject) => (fail = reject)));
+    const forgetEarlierPayment = vi.fn(async () => {});
+    setApp({ prepareTransfer, forgetEarlierPayment });
+    const view = openTransfer();
+    await pressReview();
+    view.unmount(); // the wallet locked while it was asking the server
+    await act(async () => fail(new EarlierPaymentSentError(EARLIER)));
+    expect(forgetEarlierPayment).not.toHaveBeenCalled();
   });
 });

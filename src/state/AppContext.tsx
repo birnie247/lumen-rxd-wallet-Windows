@@ -32,11 +32,14 @@ import {
 } from "../lib/store";
 import { resolveEndpoint } from "../lib/servers";
 import { clampReceiveIndex, MAX_RECEIVE_INDEX } from "../lib/settings";
+import { readUnsettled, unsettledKey, type UnsettledEntry, type UnsettledMap } from "../lib/unsettled";
 
 /**
- * The txid of a payment whose broadcast failed. It may still have gone out,
- * so it is stored with the wallet and asked about before any new payment is
- * built, whatever happened in between (lock, server switch, restart).
+ * The record of payments with no clear answer yet, one per wallet and chain
+ * (lib/unsettled.ts). A payment is put there before it is sent and stays
+ * until the server has answered: it may have gone out, so it is asked about
+ * before any new payment is built, whatever happened in between (lock, server
+ * switch, restart).
  */
 const UNSETTLED_KEY = "unsettledPayment";
 import {
@@ -86,13 +89,16 @@ interface AppApi {
   /** Build and sign a token transfer for review; nothing is broadcast. */
   prepareTransfer: (token: TokenHolding, to: string) => Promise<TokenTransferPlan>;
   /**
-   * Check the password, then broadcast a payment or token transfer that was
-   * reviewed. Throws NotSentError when it stopped before the broadcast.
+   * Check the password, put the payment on record, then broadcast a payment or
+   * token transfer that was reviewed. Throws NotSentError when it stopped
+   * before the broadcast.
    */
   broadcastPayment: (
     plan: PaymentPlan | TokenTransferPlan,
     password: string,
   ) => Promise<{ txid: string; fee: bigint }>;
+  /** Drops the record of an earlier payment once the user has been told it went out. */
+  forgetEarlierPayment: (txid: string) => Promise<void>;
   /** Verify the vault password and return the recovery phrase (Settings → backup). */
   revealMnemonic: (password: string) => Promise<string>;
   /** How long until a password may be tried again, after too many wrong ones (0 = now). */
@@ -101,6 +107,54 @@ interface AppApi {
 
 /** A payment stopped before it was broadcast: nothing was sent. */
 export class NotSentError extends Error {}
+
+/** An earlier payment turned out to have gone out. The caller shows `message`, then calls forgetEarlierPayment(txid). */
+export class EarlierPaymentSentError extends Error {
+  constructor(readonly txid: string) {
+    super(
+      `Your previous payment went out after all (transaction ${txid}). Check your balance before sending again.`,
+    );
+  }
+}
+
+/** The record key of the wallet behind `svc`, on the chain its server has shown it serves. */
+async function unsettledKeyOf(svc: WalletService): Promise<string> {
+  return unsettledKey(await svc.provenChain(), svc.firstAddress);
+}
+
+/**
+ * The stored payment records, read for the wallet and chain of `key`. A bare
+ * ID from an older version becomes that key's entry and is stored so at once:
+ * left as it was, another chain's session would take it over later, and drop
+ * it when its own server has never seen it.
+ */
+async function loadUnsettled(key: string): Promise<UnsettledMap> {
+  const stored = await loadKey<unknown>(UNSETTLED_KEY);
+  const map = readUnsettled(stored, key);
+  if (typeof stored === "string" && map[key]) await saveKey(UNSETTLED_KEY, map);
+  return map;
+}
+
+/** Puts a payment on record under `key`, and returns once it is stored. */
+async function recordUnsettled(key: string, entry: UnsettledEntry): Promise<void> {
+  const map = { ...(await loadUnsettled(key)), [key]: entry };
+  // An entry that would be dropped when read back is no record, and a coin's
+  // transaction ID is spelled as the server spelled it.
+  if (!readUnsettled(map, key)[key]) throw new Error("The payment record is not well formed");
+  await saveKey(UNSETTLED_KEY, map);
+}
+
+/**
+ * Drops the record under `key` if it is the payment `txid`. The records of
+ * other wallets and chains stay.
+ */
+async function forgetUnsettled(key: string, txid: string): Promise<void> {
+  const map = await loadUnsettled(key);
+  if (map[key]?.txid !== txid) return;
+  delete map[key];
+  if (Object.keys(map).length > 0) await saveKey(UNSETTLED_KEY, map);
+  else await removeKey(UNSETTLED_KEY);
+}
 
 const Ctx = createContext<AppApi | null>(null);
 
@@ -409,23 +463,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [doRescan]);
 
   /**
-   * A payment whose broadcast failed may still have gone out. Nothing new is
-   * built until the server says what happened to it. The txid is stored, so a
+   * A payment that got no clear answer may still have gone out. Nothing new is
+   * built until the server says what happened to it. It is on record, so a
    * lock, a server switch or a restart does not forget it; while the server
-   * cannot say, it stays stored and new payments wait.
+   * cannot say, it stays on record and new payments wait. Only the record of
+   * the open wallet, on the chain its server serves, is looked at.
    */
   const settleEarlierPayment = useCallback(
     async (svc: WalletService) => {
-      const txid = await loadKey<string>(UNSETTLED_KEY);
-      if (!txid) return;
-      const sent = await svc.paymentKnown(txid);
-      await removeKey(UNSETTLED_KEY);
-      if (sent) {
+      const key = await unsettledKeyOf(svc);
+      const earlier = (await loadUnsettled(key))[key];
+      if (!earlier) return;
+      if (await svc.paymentKnown(earlier.txid)) {
         void doRescan();
-        throw new Error(
-          `Your previous payment went out after all (transaction ${txid}). Check your balance before sending again.`,
-        );
+        // Still on record: the user has not been told yet (forgetEarlierPayment).
+        throw new EarlierPaymentSentError(earlier.txid);
       }
+      await forgetUnsettled(key, earlier.txid);
     },
     [doRescan],
   );
@@ -460,18 +514,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // Read after the check: the wallet may have locked while it ran.
       const svc = serviceRef.current;
       if (!svc) throw new NotSentError("Wallet is locked");
-      let txid: string;
+      let key: string;
       try {
-        txid = await svc.broadcastPayment(plan);
+        key = await unsettledKeyOf(svc);
       } catch (e) {
-        await saveKey(UNSETTLED_KEY, plan.txid);
-        throw e;
+        // No server shown to be on the wallet's chain: nothing to send to yet.
+        throw new NotSentError(e instanceof Error ? e.message : String(e));
       }
+      // On record before it leaves: the answer may never come.
+      try {
+        await recordUnsettled(key, { txid: plan.txid, coin: plan.coin });
+      } catch {
+        throw new NotSentError("Couldn't save the payment record, so nothing was sent.");
+      }
+      // Any outcome but the server's answer leaves it on record.
+      const txid = await svc.broadcastPayment(plan);
+      // It is out. A record that cannot be removed now is asked about, and
+      // found sent, before the next payment.
+      await forgetUnsettled(key, txid).catch(() => undefined);
       void doRescan();
       return { txid, fee: plan.fee };
     },
     [openVault, doRescan],
   );
+
+  const forgetEarlierPayment = useCallback(async (txid: string) => {
+    const svc = serviceRef.current;
+    if (!svc) throw new Error("Wallet is locked");
+    await forgetUnsettled(await unsettledKeyOf(svc), txid);
+  }, []);
 
   const revealMnemonic = useCallback(
     async (password: string) => (await openVault(password)).mnemonic,
@@ -543,6 +614,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       prepareSend,
       prepareTransfer,
       broadcastPayment,
+      forgetEarlierPayment,
       revealMnemonic,
       passwordWaitMs,
     }),
@@ -565,6 +637,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       prepareSend,
       prepareTransfer,
       broadcastPayment,
+      forgetEarlierPayment,
       revealMnemonic,
     ],
   );

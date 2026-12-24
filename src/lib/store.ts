@@ -7,7 +7,7 @@
  *   vault            -> VaultBlob (encrypted mnemonic; the only sensitive data)
  *   settings         -> Settings (network, endpoint, address index, auto-lock)
  *   passwordWait     -> the wait after wrong passwords
- *   unsettledPayment -> txid of a payment whose broadcast failed
+ *   unsettledPayment -> payments sent with no clear answer yet, per wallet and chain
  *
  * A read of a file that exists but is damaged rejects: it never reads as "no
  * wallet".
