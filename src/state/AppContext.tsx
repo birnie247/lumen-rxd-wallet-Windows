@@ -90,6 +90,7 @@ interface AppApi {
   updateSettings: (patch: Partial<Settings>) => Promise<void>;
   changePassword: (oldPassword: string, newPassword: string) => Promise<void>;
 
+  /** For the Refresh button only: called from a timer or on focus, it would send the wallet's address list by time alone. */
   refresh: () => Promise<void>;
   newAddress: () => Promise<void>;
   /** The most one payment can send right now (0 when nothing can). */
