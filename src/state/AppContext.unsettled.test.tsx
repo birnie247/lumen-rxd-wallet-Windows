@@ -154,6 +154,35 @@ async function send(api: Api): Promise<unknown> {
   return confirm(api);
 }
 
+/**
+ * Review a payment and confirm it, up to where the server has it and has not
+ * answered. Gives the two ways the send can end, and its outcome once it has.
+ */
+async function sendInFlight(api: Api) {
+  expect(await review(api)).toBe(PLAN);
+  let answer!: (txid: string) => void;
+  let fail!: (e: Error) => void;
+  svc.broadcastPayment.mockImplementation(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        calls.push("broadcast");
+        answer = resolve;
+        fail = reject;
+      }),
+  );
+  let outcome!: Promise<unknown>;
+  await act(async () => {
+    outcome = api.current.broadcastPayment(PLAN, RIGHT).catch((e: unknown) => e);
+    await waitFor(() => expect(svc.broadcastPayment).toHaveBeenCalled());
+  });
+  return { answer, fail, outcome };
+}
+
+/** Long enough for anything that is not waiting for an answer to have happened. */
+async function meanwhile() {
+  for (let turn = 0; turn < 5; turn++) await new Promise((next) => setTimeout(next));
+}
+
 describe("a payment that is sent", () => {
   it("saves the record before the server is called", async () => {
     const api = await unlocked();
@@ -246,6 +275,62 @@ describe("a payment that is sent", () => {
       expect(disk.get("unsettledPayment")).toEqual({ [KEY]: RECORD });
       cleanup();
     }
+  });
+
+  it("is not asked about, and stays on record, while it is still being sent", async () => {
+    const api = await unlocked();
+    const flight = await sendInFlight(api);
+    // The server has not seen it yet. By the time the send has timed out, it has.
+    let sending = true;
+    svc.paymentKnown.mockImplementation(async () => !sending);
+
+    // Another review is started meanwhile: from the keyboard, or from a fresh form.
+    let second!: Promise<unknown>;
+    await act(async () => {
+      second = api.current.prepareSend("1y", 1n).catch((e: unknown) => e);
+      await meanwhile();
+    });
+    expect(svc.paymentKnown).not.toHaveBeenCalled();
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: RECORD });
+
+    let outcomes: unknown[] = [];
+    await act(async () => {
+      sending = false;
+      flight.fail(new Error(TIMED_OUT));
+      outcomes = [await flight.outcome, await second];
+    });
+    expect((outcomes[0] as Error).message).toBe(TIMED_OUT);
+    // Only now is it asked about, by the review that waited: it is on record, and nothing new is built.
+    expect(outcomes[1]).toBeInstanceOf(EarlierPaymentSentError);
+    expect(svc.paymentKnown.mock.calls).toEqual([[PLAN.txid]]);
+    expect(svc.buildPayment).toHaveBeenCalledTimes(1);
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: RECORD });
+
+    // And by the next review.
+    expect(await review(api)).toBeInstanceOf(EarlierPaymentSentError);
+    expect(svc.paymentKnown).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a review that was started meanwhile go on once the server has answered", async () => {
+    const api = await unlocked();
+    const flight = await sendInFlight(api);
+    svc.paymentKnown.mockResolvedValue(true);
+    let second!: Promise<unknown>;
+    await act(async () => {
+      second = api.current.prepareSend("1y", 1n).catch((e: unknown) => e);
+      await meanwhile();
+    });
+    expect(svc.buildPayment).toHaveBeenCalledTimes(1);
+
+    let outcomes: unknown[] = [];
+    await act(async () => {
+      flight.answer(PLAN.txid);
+      outcomes = [await flight.outcome, await second];
+    });
+    // The payment is out and off the record: there is nothing to ask about, or to say went out.
+    expect(outcomes).toEqual([{ txid: PLAN.txid, fee: PLAN.fee }, PLAN]);
+    expect(svc.paymentKnown).not.toHaveBeenCalled();
+    expect(disk.has("unsettledPayment")).toBe(false);
   });
 });
 

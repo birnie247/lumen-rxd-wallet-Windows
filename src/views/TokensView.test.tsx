@@ -124,6 +124,32 @@ describe("TokensView", () => {
     expect(screen.getByText("Confirm FT transfer")).toBeTruthy();
     expect(screen.queryByText(/may still have reached the network/)).toBeNull();
   });
+
+  it("has no Review to press while the review is open, or while the transfer is being sent", async () => {
+    const plan = { hex: "00", txid: "ef".repeat(32), to: OTHER_ADDRESS, fee: 2_460_000n, token: ft, coin: `${"c0".repeat(32)}:0` };
+    let fail!: (e: Error) => void;
+    const prepareTransfer = vi.fn().mockResolvedValue(plan);
+    setApp({ prepareTransfer, broadcastPayment: vi.fn(() => new Promise((_, reject) => (fail = reject))) });
+    render(<TokensView />);
+    fireEvent.click(screen.getByText("Transfer"));
+    fireEvent.change(recipient(), { target: { value: OTHER_ADDRESS } });
+    fireEvent.click(screen.getByText("Review"));
+    const password = await screen.findByLabelText("Password");
+    const pressable = () =>
+      screen.queryAllByRole("button", { name: "Review" }).filter((b) => !(b as HTMLButtonElement).disabled);
+    expect(pressable()).toHaveLength(0);
+
+    fireEvent.change(password, { target: { value: "pw" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Confirm transfer" }));
+    });
+    expect(pressable()).toHaveLength(0);
+
+    // The send has ended, here with no answer: the form is back and Review works again.
+    await act(async () => fail(new Error("Request timed out")));
+    expect(pressable()).toHaveLength(1);
+    expect(prepareTransfer).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("the recipient of a token transfer", () => {

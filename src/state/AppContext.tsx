@@ -194,6 +194,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /** Numbers each scan: only the latest one started may update the screen. */
   const scanSeqRef = useRef(0);
   const lastActivityRef = useRef<number>(Date.now());
+  /**
+   * The payment being sent, from before it is put on record until its send
+   * has settled, whatever the outcome. A review waits for it: asked about
+   * meanwhile, a server that has not seen it yet would get its record removed,
+   * and a send that then got no answer would leave nothing on record. Sends do
+   * not overlap: a review's dialog is busy until its send has settled, and any
+   * other review waits for it here.
+   */
+  const sendingRef = useRef<Promise<void> | null>(null);
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -471,6 +480,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
    */
   const settleEarlierPayment = useCallback(
     async (svc: WalletService) => {
+      // A payment still being sent has its own answer coming: that first.
+      await sendingRef.current;
       const key = await unsettledKeyOf(svc);
       const earlier = (await loadUnsettled(key))[key];
       if (!earlier) return;
@@ -521,19 +532,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
         // No server shown to be on the wallet's chain: nothing to send to yet.
         throw new NotSentError(e instanceof Error ? e.message : String(e));
       }
-      // On record before it leaves: the answer may never come.
+      // From here until it has settled, a review waits (see sendingRef).
+      let settled!: () => void;
+      sendingRef.current = new Promise<void>((resolve) => (settled = resolve));
       try {
-        await recordUnsettled(key, { txid: plan.txid, coin: plan.coin });
-      } catch {
-        throw new NotSentError("Couldn't save the payment record, so nothing was sent.");
+        // On record before it leaves: the answer may never come.
+        try {
+          await recordUnsettled(key, { txid: plan.txid, coin: plan.coin });
+        } catch {
+          throw new NotSentError("Couldn't save the payment record, so nothing was sent.");
+        }
+        // Any outcome but the server's answer leaves it on record.
+        const txid = await svc.broadcastPayment(plan);
+        // It is out. A record that cannot be removed now is asked about, and
+        // found sent, before the next payment.
+        await forgetUnsettled(key, txid).catch(() => undefined);
+        void doRescan();
+        return { txid, fee: plan.fee };
+      } finally {
+        sendingRef.current = null;
+        settled();
       }
-      // Any outcome but the server's answer leaves it on record.
-      const txid = await svc.broadcastPayment(plan);
-      // It is out. A record that cannot be removed now is asked about, and
-      // found sent, before the next payment.
-      await forgetUnsettled(key, txid).catch(() => undefined);
-      void doRescan();
-      return { txid, fee: plan.fee };
     },
     [openVault, doRescan],
   );

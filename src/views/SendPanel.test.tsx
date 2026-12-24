@@ -231,6 +231,26 @@ describe("the password on the review", () => {
     expect(screen.queryByText("Confirm transaction")).toBeNull();
     expect(screen.getByText(/Request timed out.*may still have reached the network/)).toBeTruthy();
   });
+
+  it("switches Review off while the review is open, and while the payment is being sent", async () => {
+    let fail!: (e: Error) => void;
+    const password = await openReview(vi.fn(() => new Promise((_, reject) => (fail = reject))));
+    const review = () => screen.getByText("Review & send →") as HTMLButtonElement;
+    expect(review().disabled).toBe(true);
+
+    fireEvent.change(password, { target: { value: "pw" } });
+    await act(async () => {
+      fireEvent.click(sendButton());
+    });
+    expect(review().disabled).toBe(true);
+    fireEvent.click(review()); // the keyboard reaches it: the dialog only keeps the mouse away
+    expect(app.current.prepareSend).toHaveBeenCalledTimes(1);
+
+    // The send has ended, here with no answer: the review has closed and Review works again.
+    await act(async () => fail(new Error("Request timed out")));
+    expect(screen.queryByText("Confirm transaction")).toBeNull();
+    expect(review().disabled).toBe(false);
+  });
 });
 
 describe("an earlier payment that went out after all", () => {

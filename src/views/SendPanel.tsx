@@ -181,10 +181,14 @@ export function SendPanel() {
 
       <div className="mt-3 flex items-center justify-between text-[12px] text-faint">
         <span>The exact network fee is shown before you confirm.</span>
+        {/* Off while a review is open, which it stays until its payment has been sent:
+            the dialog keeps the mouse away from this button, not the keyboard. */}
         <button
           className="text-accent hover:brightness-110 disabled:opacity-40"
           onClick={() => void review()}
-          disabled={!recipient.address || !parsedAmount || parsedAmount > fundingTotal || preparing}
+          disabled={
+            !recipient.address || !parsedAmount || parsedAmount > fundingTotal || preparing || plan !== null
+          }
         >
           {preparing ? "Preparing…" : "Review & send →"}
         </button>
