@@ -612,6 +612,22 @@ describe("a picture of a QR code", () => {
     expect(onLinkAmount).not.toHaveBeenCalled();
   });
 
+  it("fails the check at Review when a picture's answer arrives while it asks", async () => {
+    let read!: (read: QrRead) => void;
+    readPicture.mockReturnValue(new Promise((r) => (read = r)));
+    show();
+    await lookUp("ryan.rxd");
+    await choose(picture());
+    let answer!: (r: NameResolution) => void;
+    resolve.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const asked = control.confirmUnchanged();
+    await act(async () => read(says(SECOND_ADDRESS)));
+    // The name itself has not changed: only the picture makes the check fail.
+    await act(async () => answer(agreed()));
+    expect(await asked).toBe(false);
+    expect(control.address).toBe(SECOND_ADDRESS);
+  });
+
   it("looks nothing up for a picture the reader refuses", async () => {
     readPicture.mockResolvedValue(says("https://example.com/ryan.rxd"));
     show();
