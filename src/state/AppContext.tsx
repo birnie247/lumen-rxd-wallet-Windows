@@ -343,7 +343,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         customEndpoint: "",
         receiveIndex: 0,
         autoLockMinutes: settingsRef.current.autoLockMinutes,
-        nameLookups: true,
+        nameLookups: settingsRef.current.nameLookups,
       };
       await saveKey(SETTINGS_KEY, s);
       setSettings(s);

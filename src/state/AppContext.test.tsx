@@ -62,6 +62,7 @@ vi.mock("../lib/walletService", () => ({
 }));
 
 import { AppProvider, useApp } from "./AppContext";
+import { loadSettings } from "../lib/store";
 
 afterEach(() => {
   cleanup();
@@ -195,5 +196,16 @@ describe("the server an unlocked wallet connects to", () => {
       await unlocking;
     });
     expect(services[0].endpoint).toBe(expected);
+  });
+});
+
+describe("erasing the wallet", () => {
+  it("keeps the name-lookup choice when the wallet is erased", async () => {
+    const api = await mount();
+    await act(() => api.current.updateSettings({ nameLookups: false }));
+    await act(() => api.current.erase());
+    expect(api.current.phase).toBe("setup");
+    expect((await loadSettings()).nameLookups).toBe(false);
+    expect(api.current.settings.nameLookups).toBe(false);
   });
 });
