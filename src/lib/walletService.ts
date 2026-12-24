@@ -66,6 +66,10 @@ export interface HistoryItem {
    * payment as money received, so it is never counted as an arrival.
    */
   bound: boolean;
+  /** True when a Merkle proof tied this row to a header checked in this session; false when its proof failed. */
+  verified?: boolean;
+  /** Why the proof failed: one of the verifier's own fixed sentences. */
+  verifyNote?: string;
 }
 
 export interface TokenHolding {
