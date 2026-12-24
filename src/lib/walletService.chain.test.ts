@@ -26,7 +26,7 @@ const PASSED: ChainResult = {
   merkleRoots: new Map([[T, parseHeader(chain.headers[1], T).merkleRoot]]),
 };
 
-/** Every socket opened to another operator, in order. */
+/** Every stand-in socket opened, in order: to another operator, unless a test puts the wallet's own server on them. */
 let peers: Peer[];
 
 /** A stand-in socket: the test opens it, answers on it or fails it. */

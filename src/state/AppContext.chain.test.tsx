@@ -113,6 +113,7 @@ type Api = { current: ReturnType<typeof useApp> };
 
 const PLAN = { hex: "00", txid: "ab".repeat(32), to: "1y", amount: 1n, fee: 1n, change: 0n, outputs: [] };
 const NO_PROOF = "the server gave no proof";
+const NO_ANSWER = "the server did not answer the check";
 
 const id = (n: number) => n.toString(16).padStart(64, "0");
 
@@ -661,7 +662,6 @@ describe("a new block", () => {
 
   it("checks at a new block after five minutes, and when the clock was set back", async () => {
     await unlocked(row(1, BASE + 1));
-    vi.setSystemTime(START); // vi.waitFor moves a faked clock on
     await pass(BASE + 5);
     vi.setSystemTime(START + 5 * MINUTE + 1);
     await newBlock();
@@ -709,8 +709,6 @@ describe("a new block", () => {
 });
 
 describe("a minute between checks", () => {
-  const NO_ANSWER = "the server did not answer the check";
-
   it("holds a check a new block asks for until a minute after the last one started", async () => {
     await unlocked(row(1, BASE + 1));
     await wait(10_000);
@@ -798,7 +796,6 @@ describe("a minute between checks", () => {
 });
 
 describe("asking the second operator", () => {
-  const NO_ANSWER = "the server did not answer the check";
   /** For each check so far, whether the service was told to ask the second operator afresh. */
   const fresh = () => svc.checks.map((check) => check.fresh);
 
