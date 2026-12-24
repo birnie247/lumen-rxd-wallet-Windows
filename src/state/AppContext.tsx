@@ -211,10 +211,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /** The check that is waiting for its minute to be up, if one is. */
   const heldCheckRef = useRef<HeldCheck | null>(null);
   /**
-   * Whether the last check began with a row above the checked tip and ended
-   * with one above its own: rows above the tip then wait for the next block.
+   * Whether the last check left a row above its tip that was above the checked
+   * tip already when it started, with no block announced while it ran: rows
+   * above the tip then wait for the next block.
    */
   const leftAboveRef = useRef(false);
+  /** How many blocks the server has announced in this session. */
+  const blocksRef = useRef(0);
 
   const clearError = useCallback(() => setError(null), []);
   const arrivalShown = useCallback(() => setArrivalPending(false), []);
@@ -293,10 +296,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  /** Whether one of them is above the tip of the last chain that passed: no proof was asked for it. */
-  const rowAboveTip = useCallback(() => {
+  /** Those of them above the tip of the last chain that passed: no proof was asked for them. */
+  const rowsAboveTip = useCallback(() => {
     const tip = snapshotRef.current?.tip;
-    return tip !== undefined && rowsWithoutResult().some((row) => row.height > tip);
+    return tip === undefined ? [] : rowsWithoutResult().filter((row) => row.height > tip);
   }, [rowsWithoutResult]);
 
   /**
@@ -365,8 +368,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     for (let replaced = false; ; replaced = true) {
       const seq = checkSeqRef.current;
       checkStartedAtRef.current = Date.now();
-      // For a row above the last checked tip, this is the one further check.
-      const further = rowAboveTip();
+      // For the rows above the last checked tip, this is the one further check.
+      const above = new Set(rowsAboveTip().map((row) => row.txid));
+      const blocks = blocksRef.current;
       const fresh = by !== "row" || replaced;
       const result = await svc.checkChain(fresh);
       // The session is over: what is in the refs belongs to the next one.
@@ -386,7 +390,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       rowsRef.current = rows;
       if (!snapshot || proven < checked) quietSinceRef.current = null;
       else if (fresh) quietSinceRef.current = Date.now();
-      leftAboveRef.current = further && rowAboveTip();
+      // Not when a block was announced meanwhile: one of those rows may be in it, so it asks again.
+      leftAboveRef.current =
+        blocks === blocksRef.current && rowsAboveTip().some((row) => above.has(row.txid));
       setChain(result);
       setProofs(snapshot && { checked, proven });
       setScan((shown) => shown && { ...shown, history: rows });
@@ -395,7 +401,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     checkRunningRef.current = false;
     // A row that came or moved while the proofs were fetched has none yet, nor has one above the tip.
     if (rowAsks()) void startCheck("row");
-  }, [rowAboveTip, rowAsks]);
+  }, [rowAsks, rowsAboveTip]);
 
   /**
    * The server announced a block: check again, unless this is the quiet time
@@ -407,6 +413,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const onNewBlock = useCallback(() => {
     // A row that was left above the checked tip may be in this block.
     leftAboveRef.current = false;
+    blocksRef.current += 1;
     if (checkSeqRef.current === 0 || checkRunningRef.current) return;
     if (quietSinceRef.current !== null) {
       const since = Date.now() - quietSinceRef.current;
@@ -476,6 +483,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     clearTimeout(heldCheckRef.current?.timer);
     heldCheckRef.current = null;
     leftAboveRef.current = false;
+    blocksRef.current = 0;
     setChain(null);
     setProofs(null);
     setScanFailed(false);

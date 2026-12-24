@@ -525,6 +525,42 @@ describe("a row above the checked tip", () => {
     expect(held()).toBe(false);
   });
 
+  it("does not forget a block that was announced while the one further check ran", async () => {
+    const api = await unlocked(row(1, BASE + 6));
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    expect(count("checkChain")).toBe(2);
+    // Announced while the further check runs: it starts nothing now, but the row may be in it.
+    await newBlock();
+    await pass(BASE + 5);
+    expect(marks(api)).toEqual({ 1: undefined });
+    // So the row is not left to wait for a block that has come already: it asks once more.
+    expect(held()).toBe(true);
+    await wait(MINUTE);
+    expect(count("checkChain")).toBe(3);
+    await pass(BASE + 6);
+    expect(marks(api)).toEqual({ 1: true });
+    expect(held()).toBe(false);
+  });
+
+  it("gives a row that came above the tip while a further check ran a further check of its own", async () => {
+    const api = await unlocked(row(1, BASE + 6));
+    await pass(BASE + 5);
+    await wait(MINUTE);
+    // The further check for the first row reaches it, and meanwhile a scan shows a payment one block on.
+    await settleChain(passed(BASE + 6));
+    await liveUpdate(row(2, BASE + 7), row(1, BASE + 6));
+    await settleProofs();
+    expect(marks(api)).toEqual({ 2: undefined, 1: true });
+    // That one was not above the tip when the check started: the check was not its further check.
+    expect(held()).toBe(true);
+    await wait(MINUTE);
+    expect(count("checkChain")).toBe(3);
+    await pass(BASE + 7);
+    expect(marks(api)).toEqual({ 2: true, 1: true });
+    expect(held()).toBe(false);
+  });
+
   it("lets a row above the tip ask again once a block was announced, also one that started no check", async () => {
     await unlocked(row(1, BASE + 6));
     await pass(BASE + 5);
