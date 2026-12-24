@@ -195,14 +195,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const scanSeqRef = useRef(0);
   const lastActivityRef = useRef<number>(Date.now());
   /**
-   * The payment being sent, from before it is put on record until its send
-   * has settled, whatever the outcome. A review waits for it: asked about
-   * meanwhile, a server that has not seen it yet would get its record removed,
-   * and a send that then got no answer would leave nothing on record. Sends do
-   * not overlap: a review's dialog is busy until its send has settled, and any
-   * other review waits for it here.
+   * The payments being sent, one marker each: put here the moment a payment is
+   * confirmed, before its password and the server's chain are checked, and
+   * taken away by that send alone when it has ended, whatever the outcome. A
+   * review waits until none is left. Asked about meanwhile, a server that has
+   * not seen a payment yet would get its record removed, and a send that then
+   * got no answer would leave nothing on record; a review that found no record
+   * yet would build a second payment while the first went out.
+   *
+   * The screens send one payment at a time. The markers do not rely on that.
+   * The record does: it has one entry for a wallet and chain, so a payment
+   * sent beside another would take the other's place on record.
    */
-  const sendingRef = useRef<Promise<void> | null>(null);
+  const sendingRef = useRef(new Set<Promise<void>>());
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -480,9 +485,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
    */
   const settleEarlierPayment = useCallback(
     async (svc: WalletService) => {
-      // A payment still being sent has its own answer coming: that first.
-      await sendingRef.current;
+      const session = sessionRef.current;
+      // A payment being sent has its own answer coming: that first. (A marker
+      // is taken away before it resolves, so none that has ended is waited for
+      // again.) If the wallet has locked or changed by then, this review
+      // belongs to the old one.
+      const sendsEnded = async () => {
+        while (sendingRef.current.size > 0) await Promise.all(sendingRef.current);
+        if (session !== sessionRef.current) throw new Error("Wallet is locked");
+      };
+      await sendsEnded();
       const key = await unsettledKeyOf(svc);
+      // Once more: a payment may have been confirmed while the server was asked for its chain.
+      await sendsEnded();
       const earlier = (await loadUnsettled(key))[key];
       if (!earlier) return;
       if (await svc.paymentKnown(earlier.txid)) {
@@ -517,25 +532,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const broadcastPayment = useCallback(
     async (plan: PaymentPlan | TokenTransferPlan, password: string) => {
+      // On guard from here, before anything is waited for, until this send has
+      // ended: a review started meanwhile waits (see sendingRef).
+      let ended!: () => void;
+      const sending = new Promise<void>((resolve) => (ended = resolve));
+      sendingRef.current.add(sending);
       try {
-        await openVault(password);
-      } catch (e) {
-        throw new NotSentError(e instanceof Error ? e.message : String(e));
-      }
-      // Read after the check: the wallet may have locked while it ran.
-      const svc = serviceRef.current;
-      if (!svc) throw new NotSentError("Wallet is locked");
-      let key: string;
-      try {
-        key = await unsettledKeyOf(svc);
-      } catch (e) {
-        // No server shown to be on the wallet's chain: nothing to send to yet.
-        throw new NotSentError(e instanceof Error ? e.message : String(e));
-      }
-      // From here until it has settled, a review waits (see sendingRef).
-      let settled!: () => void;
-      sendingRef.current = new Promise<void>((resolve) => (settled = resolve));
-      try {
+        try {
+          await openVault(password);
+        } catch (e) {
+          throw new NotSentError(e instanceof Error ? e.message : String(e));
+        }
+        // Read after the check: the wallet may have locked while it ran.
+        const svc = serviceRef.current;
+        if (!svc) throw new NotSentError("Wallet is locked");
+        let key: string;
+        try {
+          key = await unsettledKeyOf(svc);
+        } catch (e) {
+          // No server shown to be on the wallet's chain: nothing to send to yet.
+          throw new NotSentError(e instanceof Error ? e.message : String(e));
+        }
         // On record before it leaves: the answer may never come.
         try {
           await recordUnsettled(key, { txid: plan.txid, coin: plan.coin });
@@ -550,8 +567,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         void doRescan();
         return { txid, fee: plan.fee };
       } finally {
-        sendingRef.current = null;
-        settled();
+        sendingRef.current.delete(sending);
+        ended();
       }
     },
     [openVault, doRescan],

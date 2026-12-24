@@ -155,14 +155,14 @@ async function send(api: Api): Promise<unknown> {
 }
 
 /**
- * Review a payment and confirm it, up to where the server has it and has not
+ * Confirm a reviewed payment, up to where the server has it and has not
  * answered. Gives the two ways the send can end, and its outcome once it has.
  */
-async function sendInFlight(api: Api) {
-  expect(await review(api)).toBe(PLAN);
+async function confirmInFlight(api: Api, plan = PLAN) {
   let answer!: (txid: string) => void;
   let fail!: (e: Error) => void;
-  svc.broadcastPayment.mockImplementation(
+  const sent = svc.broadcastPayment.mock.calls.length;
+  svc.broadcastPayment.mockImplementationOnce(
     () =>
       new Promise<string>((resolve, reject) => {
         calls.push("broadcast");
@@ -172,10 +172,26 @@ async function sendInFlight(api: Api) {
   );
   let outcome!: Promise<unknown>;
   await act(async () => {
-    outcome = api.current.broadcastPayment(PLAN, RIGHT).catch((e: unknown) => e);
-    await waitFor(() => expect(svc.broadcastPayment).toHaveBeenCalled());
+    outcome = api.current.broadcastPayment(plan, RIGHT).catch((e: unknown) => e);
+    await waitFor(() => expect(svc.broadcastPayment).toHaveBeenCalledTimes(sent + 1));
   });
   return { answer, fail, outcome };
+}
+
+/** Review a payment and confirm it, up to where the server has it and has not answered. */
+async function sendInFlight(api: Api) {
+  expect(await review(api)).toBe(PLAN);
+  return confirmInFlight(api);
+}
+
+/** A review started now, and not waited for: whether it has ended, and with what. */
+function startReview(api: Api) {
+  const started = { ended: false, outcome: undefined as unknown };
+  const done = api.current
+    .prepareSend("1y", 1n)
+    .catch((e: unknown) => e)
+    .then((outcome) => Object.assign(started, { ended: true, outcome }));
+  return Object.assign(started, { done });
 }
 
 /** Long enough for anything that is not waiting for an answer to have happened. */
@@ -366,6 +382,226 @@ describe("a payment that is sent", () => {
     expect(outcomes).toEqual([{ txid: PLAN.txid, fee: PLAN.fee }, PLAN]);
     expect(svc.paymentKnown).not.toHaveBeenCalled();
     expect(disk.has("unsettledPayment")).toBe(false);
+  });
+});
+
+describe("the guard on a payment being sent", () => {
+  /** The server has not seen a payment while it is being sent. Once `out.sending` is false, it has. */
+  function serverSeesItLater() {
+    const out = { sending: true };
+    svc.paymentKnown.mockImplementation(async () => !out.sending);
+    return out;
+  }
+
+  it("holds a review that starts while a payment's password and chain are still being checked", async () => {
+    const api = await unlocked();
+    expect(await review(api)).toBe(PLAN);
+    // The connection is being re-opened: the server is slow to say which chain it is on.
+    let proven!: (chain: string) => void;
+    const slow = new Promise<string>((answer) => (proven = answer));
+    svc.provenChain.mockClear();
+    svc.provenChain.mockImplementation(() => slow);
+    let fail!: (e: Error) => void;
+    svc.broadcastPayment.mockImplementation(
+      () =>
+        new Promise<string>((_, reject) => {
+          calls.push("broadcast");
+          fail = reject;
+        }),
+    );
+    const out = serverSeesItLater();
+
+    let sent!: Promise<unknown>;
+    const reviews: ReturnType<typeof startReview>[] = [];
+    await act(async () => {
+      sent = api.current.broadcastPayment(PLAN, RIGHT).catch((e: unknown) => e); // Confirm
+      reviews.push(startReview(api)); // at once, from a fresh form: its password is still being checked
+      await meanwhile();
+      reviews.push(startReview(api)); // and now it is waiting to hear the chain
+      await meanwhile();
+      proven("mainnet");
+      await waitFor(() => expect(svc.broadcastPayment).toHaveBeenCalled());
+      await meanwhile();
+    });
+    // The payment is with the server. Neither review built another, or asked about this one.
+    expect(svc.buildPayment).toHaveBeenCalledTimes(1);
+    expect(svc.paymentKnown).not.toHaveBeenCalled();
+    expect(reviews.map((r) => r.ended)).toEqual([false, false]);
+    expect(svc.provenChain).toHaveBeenCalledTimes(1); // only the payment asked for the chain
+    expect(calls).toEqual(["save unsettledPayment", "broadcast"]);
+
+    let outcome: unknown;
+    await act(async () => {
+      out.sending = false;
+      fail(new Error(TIMED_OUT));
+      outcome = await sent;
+      await Promise.all(reviews.map((r) => r.done));
+    });
+    expect((outcome as Error).message).toBe(TIMED_OUT);
+    expect(reviews.map((r) => r.outcome instanceof EarlierPaymentSentError)).toEqual([true, true]);
+    expect(svc.buildPayment).toHaveBeenCalledTimes(1);
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: RECORD });
+  });
+
+  it("does not remove the record of a payment that started while the review was asking for the chain", async () => {
+    const api = await unlocked();
+    expect(await review(api)).toBe(PLAN);
+    // Each caller gets its own answer about the chain, when the test gives it.
+    const chain: ((name: string) => void)[] = [];
+    svc.provenChain.mockImplementation(() => new Promise<string>((answer) => chain.push(answer)));
+    let fail!: (e: Error) => void;
+    svc.broadcastPayment.mockImplementation(
+      () =>
+        new Promise<string>((_, reject) => {
+          calls.push("broadcast");
+          fail = reject;
+        }),
+    );
+    const out = serverSeesItLater();
+
+    let second!: ReturnType<typeof startReview>;
+    let sent!: Promise<unknown>;
+    await act(async () => {
+      second = startReview(api); // nothing is being sent yet: it goes on to ask for the chain
+      await waitFor(() => expect(chain).toHaveLength(1));
+      sent = api.current.broadcastPayment(PLAN, RIGHT).catch((e: unknown) => e); // the payment reviewed before is confirmed
+      await waitFor(() => expect(chain).toHaveLength(2));
+      chain[1]("mainnet"); // the payment's answer first: on record, then to the server
+      await waitFor(() => expect(svc.broadcastPayment).toHaveBeenCalled());
+      chain[0]("mainnet"); // and only now the review's
+      await meanwhile();
+    });
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: RECORD });
+    expect(svc.paymentKnown).not.toHaveBeenCalled();
+    expect(second.ended).toBe(false);
+
+    await act(async () => {
+      out.sending = false;
+      fail(new Error(TIMED_OUT));
+      await sent;
+      await second.done;
+    });
+    expect(second.outcome).toBeInstanceOf(EarlierPaymentSentError);
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: RECORD });
+  });
+
+  // The screens allow one payment at a time. These two force a second one out beside the first.
+  const NEWER = { ...PLAN, txid: "ef".repeat(32) };
+
+  it("keeps the newer payment's marker when an older send ends", async () => {
+    const api = await unlocked();
+    const older = await sendInFlight(api);
+    const newer = await confirmInFlight(api, NEWER);
+    const out = serverSeesItLater();
+    await act(async () => {
+      older.fail(new Error(TIMED_OUT));
+      await older.outcome;
+    });
+
+    let second!: ReturnType<typeof startReview>;
+    await act(async () => {
+      second = startReview(api);
+      await meanwhile();
+    });
+    // The newer one is still with the server: the review waits for it.
+    expect(svc.paymentKnown).not.toHaveBeenCalled();
+    expect(second.ended).toBe(false);
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: { txid: NEWER.txid, coin: NEWER.coin } });
+
+    await act(async () => {
+      out.sending = false;
+      newer.fail(new Error(TIMED_OUT));
+      await newer.outcome;
+      await second.done;
+    });
+    expect(second.outcome).toBeInstanceOf(EarlierPaymentSentError);
+    expect(svc.paymentKnown.mock.calls).toEqual([[NEWER.txid]]);
+  });
+
+  it("keeps the older payment's marker when the newer send ends first", async () => {
+    const api = await unlocked();
+    const older = await sendInFlight(api);
+    const newer = await confirmInFlight(api, NEWER);
+    const out = serverSeesItLater();
+    await act(async () => {
+      newer.fail(new Error(TIMED_OUT));
+      await newer.outcome;
+    });
+
+    let second!: ReturnType<typeof startReview>;
+    await act(async () => {
+      second = startReview(api);
+      await meanwhile();
+    });
+    // The older one is still with the server: the review waits for it.
+    expect(svc.paymentKnown).not.toHaveBeenCalled();
+    expect(second.ended).toBe(false);
+    expect(svc.buildPayment).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      out.sending = false;
+      older.fail(new Error(TIMED_OUT));
+      await older.outcome;
+      await second.done;
+    });
+    expect(second.outcome).toBeInstanceOf(EarlierPaymentSentError);
+  });
+
+  it("stops a waiting review when the wallet locks, and removes nothing", async () => {
+    const api = await unlocked();
+    const flight = await sendInFlight(api);
+    // This stand-in still answers after a lock, which the real service refuses to.
+    svc.paymentKnown.mockResolvedValue(false);
+    let second!: ReturnType<typeof startReview>;
+    await act(async () => {
+      second = startReview(api);
+      await meanwhile();
+    });
+    act(() => api.current.lock());
+    await act(async () => {
+      flight.fail(new Error("Connection closed"));
+      await flight.outcome;
+      await second.done;
+    });
+    expect(disk.get("unsettledPayment")).toEqual({ [KEY]: RECORD });
+    expect(svc.paymentKnown).not.toHaveBeenCalled();
+    expect(svc.buildPayment).toHaveBeenCalledTimes(1);
+    expect((second.outcome as Error).message).toBe("Wallet is locked");
+  });
+
+  it("holds no review back after a send that stopped before anything was sent", async () => {
+    const api = await unlocked();
+    expect(await review(api)).toBe(PLAN);
+    /** A review started now: what it gave, or "held" if it is still waiting a moment later. */
+    const reviewNow = async () => {
+      let outcome: unknown = "held";
+      await act(async () => {
+        const started = startReview(api);
+        await meanwhile();
+        if (started.ended) outcome = started.outcome;
+      });
+      return outcome;
+    };
+
+    // A wrong password.
+    let error: unknown;
+    await act(async () => {
+      error = await api.current.broadcastPayment(PLAN, "wrong").catch((e: unknown) => e);
+    });
+    expect(error).toBeInstanceOf(NotSentError);
+    expect(await reviewNow()).toBe(PLAN);
+
+    // The server's chain cannot be checked.
+    svc.provenChain.mockRejectedValueOnce(new Error("Request timed out: server.features"));
+    expect(await confirm(api)).toBeInstanceOf(NotSentError);
+    expect(await reviewNow()).toBe(PLAN);
+
+    // The record cannot be saved.
+    store.fails = (cmd, key) => cmd === "storage_set" && key === "unsettledPayment";
+    expect(await confirm(api)).toBeInstanceOf(NotSentError);
+    store.fails = () => false;
+    expect(await reviewNow()).toBe(PLAN);
+    expect(svc.broadcastPayment).not.toHaveBeenCalled();
   });
 });
 
