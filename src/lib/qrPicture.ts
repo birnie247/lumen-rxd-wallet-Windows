@@ -46,24 +46,30 @@ interface Size {
   height: number;
 }
 
-/** The segments that may come before a JPEG's frame header: tables, application data, comments. */
-const beforeFrame = (marker: number) =>
+/** The segments that may stand beside the frame header before a JPEG's picture data: tables, application data, comments. */
+const besideFrame = (marker: number) =>
   [0xc4, 0xcc, 0xdb, 0xdd, 0xfe].includes(marker) || (marker >= 0xe0 && marker <= 0xef);
 
 /**
- * The size in a JPEG's frame header, found by walking the segments before it. The walk is strict:
- * a file that it and a real decoder could read differently must be refused, not guessed at.
+ * The size in a JPEG's frame header, found by walking the segments up to the picture data. The walk
+ * is strict: a file that it and a real decoder could read differently must be refused, not guessed
+ * at. So a second frame header gives null, and so does not reaching the picture data in these bytes.
  */
 function jpegSize(view: DataView): Size | null {
+  let size: Size | null = null;
   let at = 2;
   while (view.getUint8(at) === 0xff) {
     while (view.getUint8(at + 1) === 0xff) at++;
     const marker = view.getUint8(at + 1);
+    if (marker === 0xda) return size; // the picture data begins
     if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
-      return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
+      if (size) return null;
+      size = { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
+    } else if (!besideFrame(marker)) {
+      return null;
     }
     const length = view.getUint16(at + 2);
-    if (!beforeFrame(marker) || length < 2) return null;
+    if (length < 2) return null;
     at += 2 + length;
   }
   return null;

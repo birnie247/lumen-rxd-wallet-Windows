@@ -166,8 +166,9 @@ const segment = (marker: number, data: ArrayLike<number>) =>
   Uint8Array.of(0xff, marker, ...big(data.length + 2, 2), ...Array.from(data));
 const frame = (marker: number, width: number, height: number) =>
   segment(marker, [8, ...big(height, 2), ...big(width, 2)]);
+/** A JPEG of these parts, up to the marker its picture data begins with. */
 const jpeg = (...parts: ArrayLike<number>[]) =>
-  Uint8Array.from([0xff, 0xd8, ...parts.flatMap((part) => Array.from(part))]);
+  Uint8Array.from([0xff, 0xd8, ...parts.flatMap((part) => Array.from(part)), 0xff, 0xda]);
 
 describe("pixelSize", () => {
   const screen = { width: 3840, height: 2160 };
@@ -217,6 +218,27 @@ describe("pixelSize", () => {
 
   it("reads a progressive JPEG's size", () => {
     expect(pixelSize(jpeg(frame(0xc2, 3840, 2160)), "jpeg")).toEqual(screen);
+  });
+
+  it("reads a JPEG's size when its tables come between the frame header and the picture data", () => {
+    const start = segment(0xe0, [...ascii("JFIF\0"), 1, 1, 0, 0, 1, 0, 1, 0, 0]);
+    const quantization = segment(0xdb, new Uint8Array(65));
+    const huffman = segment(0xc4, new Uint8Array(29));
+    const restart = segment(0xdd, [0, 4]);
+    // Baseline, then progressive.
+    for (const marker of [0xc0, 0xc2]) {
+      const picture = frame(marker, 3840, 2160);
+      expect(pixelSize(jpeg(start, quantization, picture, huffman), "jpeg")).toEqual(screen);
+      expect(pixelSize(jpeg(start, picture, quantization, huffman, restart), "jpeg")).toEqual(screen);
+    }
+  });
+
+  it("finds no size in a JPEG with two frame headers", () => {
+    const small = frame(0xc0, 100, 100);
+    const large = frame(0xc2, 20_000, 20_000);
+    expect(pixelSize(jpeg(small, large), "jpeg")).toBeNull();
+    expect(pixelSize(jpeg(small, segment(0xc4, [0, 0]), large), "jpeg")).toBeNull();
+    expect(pixelSize(jpeg(small, small), "jpeg")).toBeNull();
   });
 
   it("finds no size in a JPEG whose data begins before any frame header", () => {
